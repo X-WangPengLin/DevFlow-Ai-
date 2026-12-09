@@ -65,7 +65,7 @@ export default function KnowledgePage() {
     finally { setBusy(false); }
   }
 
-  return <main className="workspace"><header className="workspace-header"><a href="/">← DevFlow RAG</a><a href="/knowledge/test">打开 M1 验收台 ↗</a></header><div className="workspace-intro"><span className="section-kicker">KNOWLEDGE WORKSPACE</span><h1>知识库与引用问答</h1><p>上传真实技术文档，从原文中检索证据。故障诊断与检索实验室仍在规划中。</p></div>
+  return <main className="workspace"><header className="workspace-header"><a href="/">← DevFlow RAG</a><a href="/knowledge/test">M1 验收台</a><a href="/playground">检索实验室 ↗</a></header><div className="workspace-intro"><span className="section-kicker">KNOWLEDGE WORKSPACE</span><h1>知识库与引用问答</h1><p>上传真实技术文档，从原文中检索证据。也可以前往检索实验室对比结果。</p></div>
     {error && <div className="notice error" role="alert">{error}</div>}
     <div className="workspace-grid"><section className="panel"><h2>知识库</h2><form onSubmit={createBase} className="row"><input aria-label="知识库名称" placeholder="新知识库名称" value={newName} onChange={(e) => setNewName(e.target.value)} required /><button>创建</button></form><label>当前知识库<select value={selected ?? ""} onChange={(e) => setSelected(Number(e.target.value))}>{bases.map((base) => <option key={base.id} value={base.id}>{base.name}</option>)}</select></label>
       {selected !== null && <><h2>导入文档</h2><form onSubmit={upload} className="stack"><input type="file" name="file" accept=".md,.pdf" required /><input name="source_url" type="url" placeholder="来源 URL（可选）" /><input name="product" placeholder="产品（可选）" /><input name="product_version" placeholder="版本（可选）" /><button disabled={busy}>{busy ? "处理中…" : "上传并建立索引"}</button></form><p className="hint">支持 UTF-8 Markdown / PDF，最大 10 MB；原件保存在本机。</p></>}

@@ -1,0 +1,20 @@
+FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS build
+ENV NEXT_TELEMETRY_DISABLED=1
+WORKDIR /opt/devflow
+RUN npm install --global pnpm@11.25.0
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY apps/web/package.json ./apps/web/
+RUN --mount=type=cache,id=devflow-pnpm,target=/pnpm/store \
+    pnpm install --frozen-lockfile --store-dir /pnpm/store
+COPY apps/web/tsconfig.json apps/web/next-env.d.ts apps/web/next.config.mjs ./apps/web/
+COPY apps/web/src ./apps/web/src
+ENV NEXT_PUBLIC_API_BASE_URL="" DEVFLOW_INTERNAL_API_URL=http://api:8000
+RUN pnpm --dir apps/web typecheck && pnpm --dir apps/web build
+
+FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
+ENV NEXT_TELEMETRY_DISABLED=1 NODE_ENV=production DEVFLOW_INTERNAL_API_URL=http://api:8000
+WORKDIR /opt/devflow
+COPY --from=build --chown=node:node /opt/devflow /opt/devflow
+USER node
+EXPOSE 3000
+CMD ["node", "apps/web/node_modules/next/dist/bin/next", "start", "apps/web", "--hostname", "0.0.0.0", "--port", "3000"]

@@ -1,0 +1,22 @@
+FROM python:3.12.13-slim-bookworm@sha256:4766d8b510c428e595d74b9cc5bbb2fae8e26316fffb4adc89908d79aacd58a2
+ARG UV_VERSION=0.12.1
+ARG INSTALL_RERANK=0
+ENV UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /opt/devflow/services/api
+RUN python -m pip install --no-cache-dir "uv==${UV_VERSION}" \
+    && useradd --system --uid 10001 --create-home devflow \
+    && mkdir -p /opt/devflow/data/uploads /opt/devflow/datasets \
+    && chown -R devflow:devflow /opt/devflow
+COPY services/api/pyproject.toml services/api/uv.lock ./
+RUN uv sync --locked --no-dev --no-install-project
+COPY services/api/src ./src
+COPY services/api/alembic ./alembic
+COPY services/api/alembic.ini services/api/requirements-rerank-arm64.txt ./
+RUN uv sync --locked --no-dev \
+    && if [ "$INSTALL_RERANK" = 1 ]; then \
+        test "$(uname -m)" = aarch64 && uv venv /opt/reranker && \
+        uv pip install --python /opt/reranker/bin/python -r requirements-rerank-arm64.txt; fi
+ENV PATH="/opt/devflow/services/api/.venv/bin:$PATH" STORAGE_DIR=/opt/devflow/data/uploads
+USER devflow
+EXPOSE 8000
+CMD ["uvicorn", "devflow_rag.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]

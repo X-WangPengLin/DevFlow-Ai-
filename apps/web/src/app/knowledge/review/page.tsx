@@ -2,112 +2,119 @@
 
 import { useEffect, useState } from "react";
 
+import { useAccount } from "../../../components/account-session";
+
 const api = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000";
+type Decision = "approve" | "reject" | "needs_revision";
+type Item = { id: string; question: string; answer: string; source: string; source_url: string;
+  evidence: string; conclusion: string; mechanical_ok: boolean; historical_rank: number | null;
+  version: string; decision: Decision | null };
+type Baseline = { state: string; reason?: string };
+type State = { items: Item[]; completed: number; approved: number; baseline?: Baseline };
+const label = (d: Decision | null) => d === "approve" ? "已通过" : d === "reject" ? "不通过" : d === "needs_revision" ? "需要修改" : "待审核";
 
-type Question = {
-  id: string; question: string; answerable: string; filename: string; source_url: string;
-  source_sha256: string; page: string; source_start: string; source_end: string;
-  evidence: string; match_count: string; review_status: string; reviewer: string;
-  reviewed_at: string; review_notes: string; document_id: string | null;
-};
-type Source = { text: string; sha256: string };
-type Base = { id: number; name: string };
-type Retrieval = { evidence_rank: number | null; top5: { filename: string; heading: string | null; score: number; excerpt: string; matches_candidate: boolean }[] };
-
-async function json<T>(path: string, init?: RequestInit): Promise<T> {
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${api}${path}`, { ...init, cache: "no-store" });
   if (!response.ok) throw new Error(`${response.status}：${await response.text()}`);
   return response.json();
 }
 
 export default function ReviewPage() {
-  const [questions, setQuestions] = useState<Question[]>([]);
+  const [state, setState] = useState<State | null>(null);
   const [selectedId, setSelectedId] = useState("");
-  const [filter, setFilter] = useState("all");
-  const [source, setSource] = useState<Source | null>(null);
-  const [sourceError, setSourceError] = useState("");
-  const [bases, setBases] = useState<Base[]>([]);
-  const [baseId, setBaseId] = useState<number | null>(null);
-  const [retrieval, setRetrieval] = useState<Retrieval | null>(null);
-  const [retrievalBusy, setRetrievalBusy] = useState(false);
-  const [status, setStatus] = useState("pending");
-  const [reviewer, setReviewer] = useState("");
-  const [notes, setNotes] = useState("");
-  const [verified, setVerified] = useState(false);
+  const account = useAccount();
+  const [actor, setActor] = useState("");
+  const identity = account.username || actor.trim();
+  const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [filter, setFilter] = useState("remaining");
+  const [baseline, setBaseline] = useState<Baseline>({ state: "waiting_for_review" });
 
   useEffect(() => {
-    Promise.all([json<Question[]>("/api/evaluation/questions"), json<Base[]>("/api/knowledge-bases")])
-      .then(([rows, items]) => { setQuestions(rows); setSelectedId(rows[0]?.id ?? ""); setBases(items); setBaseId(items[0]?.id ?? null); })
+    try {
+      setActor(window.localStorage.getItem("devflow-m1-reviewer") ?? "");
+    } catch {
+      // The audit API still works when browser storage is unavailable.
+    }
+    request<State>("/api/evaluation/simple")
+      .then((next) => { setState(next); setBaseline(next.baseline ?? { state: "waiting_for_review" }); setSelectedId(next.items.find((item) => !item.decision)?.id ?? next.items[0]?.id ?? ""); })
       .catch((cause: Error) => setError(cause.message));
+    const timer = window.setInterval(() => request<Baseline>("/api/evaluation/simple/baseline").then(setBaseline).catch(() => {}), 5000);
+    return () => window.clearInterval(timer);
   }, []);
 
-  const selected = questions.find((item) => item.id === selectedId);
-  useEffect(() => {
-    setStatus(selected?.review_status ?? "pending");
-    setReviewer(selected?.reviewer ?? ""); setNotes(selected?.review_notes ?? "");
-    setVerified(false); setSource(null); setSourceError(""); setRetrieval(null); setMessage("");
-    if (!selected || selected.answerable !== "true") return;
-    if (!selected.document_id) { setSourceError("当前知识库中没有匹配文件及哈希的原件。"); return; }
-    const page = selected.page ? `?page=${selected.page}` : "";
-    json<Source>(`/api/documents/${selected.document_id}/text${page}`)
-      .then(setSource).catch((cause: Error) => setSourceError(cause.message));
-  }, [selectedId, selected?.document_id]);
+  const items = state?.items ?? [];
+  const selected = items.find((item) => item.id === selectedId);
+  const visible = items.filter((item) => filter === "all" || filter === "remaining" && !item.decision || filter === item.decision);
 
-  const filtered = questions.filter((item) => filter === "all" || item.review_status === filter);
-  const pending = questions.filter((item) => item.review_status === "pending").length;
-  const approved = questions.filter((item) => item.review_status === "approved").length;
-  const rejected = questions.filter((item) => item.review_status === "rejected").length;
-  const start = Number(selected?.source_start);
-  const end = Number(selected?.source_end);
-  const sourceValid = !!selected && !!source && source.sha256 === selected.source_sha256 &&
-    Number.isInteger(start) && Number.isInteger(end) && start >= 0 && end > start &&
-    source.text.slice(start, end).toLowerCase() === selected.evidence.toLowerCase();
-  const contextStart = sourceValid ? Math.max(0, start - 320) : 0;
-  const contextEnd = sourceValid ? Math.min(source!.text.length, end + 320) : 0;
-
-  async function checkRetrieval() {
-    if (!selected || baseId === null) return;
-    setRetrievalBusy(true); setRetrieval(null); setError("");
-    try { setRetrieval(await json<Retrieval>(`/api/evaluation/questions/${selected.id}/retrieval?base_id=${baseId}`)); }
-    catch (cause) { setError((cause as Error).message); }
-    finally { setRetrievalBusy(false); }
-  }
-
-  async function save() {
-    if (!selected) return;
+  async function decide(decision: Decision) {
+    if (!selected || !identity || busy) return;
     setBusy(true); setError(""); setMessage("");
     try {
-      const updated = await json<Question>(`/api/evaluation/questions/${selected.id}`, {
-        method: "PATCH", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status, reviewer, notes, verified }),
+      const result = await request<{ state: State | null; export: string | null; warning: string | null }>(`/api/evaluation/simple/${selected.id}/decisions`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ decision, actor: identity, version: selected.version, note }),
       });
-      setQuestions((rows) => rows.map((item) => item.id === selected.id ? { ...item, ...updated } : item));
-      setMessage(`${selected.id} 已保存到审核 CSV。`);
+      setMessage(result.warning ?? (result.export
+        ? "50 题均已通过，开发诊断题集已生成。"
+        : `${selected.id} 已保存：${label(decision)}。`));
+      setNote("");
+      if (result.state) {
+        setState(result.state);
+        setSelectedId(result.state.items.find((item) => !item.decision)?.id ?? selected.id);
+      }
+      try {
+        window.localStorage.setItem("devflow-m1-reviewer", actor.trim());
+      } catch {
+        // Browser storage is optional; the decision has already been saved.
+      }
     } catch (cause) { setError((cause as Error).message); }
     finally { setBusy(false); }
   }
 
+  async function startBaseline() {
+    setBusy(true);
+    setError("");
+    try {
+      await request("/api/evaluation/simple/baseline/run", { method: "POST" });
+      setBaseline({ state: "running" });
+    } catch (cause) {
+      setError((cause as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return <main className="workspace review-workspace">
-    <header className="workspace-header"><a href="/knowledge/test">← M1 验收台</a><span>评测题人工审核</span></header>
-    <div className="workspace-intro"><span className="section-kicker">M1 REVIEW QUEUE</span><h1>逐题核对证据</h1><p>审核结果直接保存到版本化 CSV。请阅读原文并判断题目、证据和可回答性；页面的哈希与位置校验不能替代人工判断。</p></div>
-    <div className="review-summary"><strong>{questions.length} 道候选题</strong><span>待审核 {pending}</span><span>已通过 {approved}</span><span>已退回 {rejected}</span></div>
+    <header className="workspace-header"><a href="/knowledge/test">← 知识库验收台</a><a href="/knowledge/pilot-review">独立试点审核</a></header>
+    <div className="workspace-intro"><span className="section-kicker">M1 题目审核</span><h1>看问题和原文，选一个结果</h1><p>技术检查已由系统完成。你只需判断参考答案是否符合官方原文；有疑问就选“需要修改”。</p></div>
+    <div className="review-summary"><strong>已审 {state?.completed ?? 0} / 50</strong><span>通过 {state?.approved ?? 0}</span><span>未审 {50 - (state?.completed ?? 0)}</span></div>
+    <p className="hint"><a href={`${api}/api/evaluation/simple/report`}>下载中文审核进度报告</a> · 此 50 题用于开发诊断，独立测试集另行审核。</p>
+    {baseline.state === "running" && <div className="notice success">全部题目已通过，正在生成开发诊断集基线报告…</div>}
+    {baseline.state === "complete" && <div className="notice success"><a href={`${api}/api/evaluation/simple/baseline/report`}>下载 Dense 基线报告</a></div>}
+    {baseline.state === "failed" && <div className="notice error">基线生成失败：{baseline.reason}</div>}
+    {state?.approved === 50 && ["failed", "waiting_for_review"].includes(baseline.state) &&
+      <button type="button" disabled={busy} onClick={() => void startBaseline()}>生成基线报告</button>}
     {error && <div className="notice error" role="alert">{error}</div>}
     {message && <div className="notice success" role="status">{message}</div>}
     <div className="review-grid">
-      <section className="panel review-list"><h2>题目列表</h2><label>状态筛选<select value={filter} onChange={(event) => setFilter(event.target.value)}><option value="all">全部</option><option value="pending">待审核</option><option value="approved">已通过</option><option value="rejected">已退回</option></select></label><ul>{filtered.map((item) => <li key={item.id}><button type="button" className={item.id === selectedId ? "selected" : ""} onClick={() => setSelectedId(item.id)}><small>{item.id} · {item.review_status === "approved" ? "已通过" : item.review_status === "rejected" ? "已退回" : "待审核"}</small><span>{item.question}</span></button></li>)}</ul></section>
+      <section className="panel review-list"><h2>题目</h2><label>查看<select value={filter} onChange={(event) => setFilter(event.target.value)}><option value="remaining">未审核</option><option value="all">全部</option><option value="approve">已通过</option><option value="reject">不通过</option><option value="needs_revision">需要修改</option></select></label>
+        <ul>{visible.map((item) => <li key={item.id}><button type="button" className={item.id === selectedId ? "selected" : ""} onClick={() => { setSelectedId(item.id); setNote(""); }}><small>{item.id} · {label(item.decision)}{item.historical_rank ? " · 检索困难，优先核对" : ""}</small><span>{item.question}</span></button></li>)}</ul>
+      </section>
       <section className="panel review-detail">{selected ? <>
-        <div className="review-title"><span className="section-kicker">{selected.id}</span><h2>{selected.question}</h2><p>{selected.answerable === "true" ? "候选标注：可回答" : "候选标注：无法回答"} · {selected.filename || "无指定文件"}</p></div>
-        {selected.answerable === "true" ? <>
-          <dl className="review-meta"><div><dt>来源</dt><dd><a href={selected.source_url} target="_blank" rel="noreferrer">打开来源网页 ↗</a></dd></div><div><dt>位置</dt><dd>{selected.page ? `PDF 第 ${selected.page} 页` : "Markdown 原文"} · 字符 {selected.source_start}–{selected.source_end}</dd></div><div><dt>候选证据</dt><dd><code>{selected.evidence}</code>（原文匹配 {selected.match_count} 处）</dd></div></dl>
-          {sourceError && <p className="source-error">{sourceError}</p>}
-          {source && (sourceValid ? <div className="review-source" aria-label="原文上下文"><p>原件哈希与证据范围校验通过，请继续判断证据是否支持问题。</p><pre>{source.text.slice(contextStart, start)}<mark>{source.text.slice(start, end)}</mark>{source.text.slice(end, contextEnd)}</pre></div> : <p className="source-error">原件哈希或证据范围不一致，请勿通过该题。</p>)}
-        </> : <div className="review-source"><p>无答案候选题：请检查当前语料覆盖范围，确认没有足以支持答案的文档。新增语料后需要重新审核。</p></div>}
-        <div className="review-retrieval"><h3>实时检索诊断</h3><label>知识库<select value={baseId ?? ""} onChange={(event) => { setBaseId(Number(event.target.value)); setRetrieval(null); }}>{bases.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><button type="button" disabled={baseId === null || retrievalBusy} onClick={() => void checkRetrieval()}>{retrievalBusy ? "检索中…" : "检查证据排名"}</button><p className="hint">查询真实 Dense Top-50，显示候选证据首次出现的位置；这是开发诊断，不是正式质量指标。</p>{retrieval && <><p className="review-rank">{selected.answerable === "true" ? retrieval.evidence_rank === null ? "候选证据未进入 Top-50" : `候选证据排名第 ${retrieval.evidence_rank} 位${retrieval.evidence_rank <= 5 ? " · Top-5 命中" : " · Top-5 未命中"}` : "无答案候选题：以下结果仍需人工判断能否支持答案"}</p><ol>{retrieval.top5.map((hit, index) => <li key={`${hit.filename}-${index}`}><strong>{hit.filename}</strong> · {hit.score}{hit.matches_candidate && " · 指定证据"}{hit.heading && <small>{hit.heading}</small>}<p>{hit.excerpt}</p></li>)}</ol></>}</div>
-        <div className="review-form"><h3>记录人工审核</h3><label>审核状态<select value={status} onChange={(event) => setStatus(event.target.value)}><option value="pending">待审核</option><option value="approved">通过</option><option value="rejected">退回</option></select></label><label>审核人<input value={reviewer} onChange={(event) => setReviewer(event.target.value)} placeholder="填写真实审核人" /></label><label>审核备注<textarea value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="记录歧义、修正依据或退回原因" /></label><label className="review-confirm"><input type="checkbox" checked={verified} onChange={(event) => setVerified(event.target.checked)} />我已人工核对题目与{selected.answerable === "true" ? "来源原文、可回答性" : "当前语料覆盖范围、可回答性"}</label><button type="button" disabled={busy || (status !== "pending" && (!reviewer.trim() || !verified || (selected.answerable === "true" && !sourceValid)))} onClick={() => void save()}>{busy ? "保存中…" : "保存审核结果"}</button><p className="hint">正例只有原文哈希与范围一致才能通过；题目或证据标注需要修正时先退回并写明原因。正式基线要求至少 50 道人工审核通过。</p></div>
-      </> : <p className="hint">正在读取审核队列…</p>}</section>
+        <div className="review-title"><span className="section-kicker">{selected.id} · {label(selected.decision)}</span><h2>{selected.question}</h2></div>
+        <div className="simple-answer"><h3>参考答案</h3><p>{selected.answer}</p></div>
+        <dl className="review-meta"><div><dt>官方来源</dt><dd>{selected.source_url ? <a href={selected.source_url} target="_blank" rel="noreferrer">{selected.source} ↗</a> : selected.source}</dd></div></dl>
+        <div className="review-source"><p>与答案对应的原文</p><pre>{selected.evidence || "这是一道无法从当前语料回答的题；请判断该结论是否合理。"}</pre></div>
+        <div className={selected.mechanical_ok ? "simple-conclusion" : "notice error"}><strong>Codex 自动检查：</strong>{selected.conclusion}</div>
+        <div className="review-form"><h3>你的判断</h3>{account.mode === "demo" ? <label>审核人姓名（只需填写一次）<input value={actor} onChange={(event) => setActor(event.target.value)} placeholder="填写真实姓名" autoComplete="name" /></label> : <p>审核人 {account.username}</p>}
+          <label>补充说明（可选）<textarea value={note} onChange={(event) => setNote(event.target.value)} placeholder="如发现问题，可以简短说明" /></label>
+          <div className="simple-actions"><button type="button" disabled={busy || !identity || !selected.mechanical_ok} onClick={() => void decide("approve")}>通过</button><button type="button" disabled={busy || !identity} onClick={() => void decide("reject")}>不通过</button><button type="button" disabled={busy || !identity} onClick={() => void decide("needs_revision")}>需要修改</button></div>
+          <p className="hint">点击即保存并转到下一道未审题。已保存的题目可在“全部”中查看或重新选择；系统保留每次决定的记录。</p>
+        </div>
+      </> : <p className="hint">正在读取题目…</p>}</section>
     </div>
   </main>;
 }

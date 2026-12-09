@@ -14,3 +14,8 @@ __pycache__/
 *.tsbuildinfo
 services/api/build/
 data/
+# Restricted evaluation inputs and local credentials
+datasets/m1-independent-*
+*.pem
+*.key
+*.dump

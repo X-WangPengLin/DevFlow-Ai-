@@ -1,0 +1,82 @@
+name: devflow-delivery
+x-api: &api
+  image: devflow-d01-api:local
+  build:
+    context: ..
+    dockerfile: infra/Dockerfile.api
+    args:
+      INSTALL_RERANK: ${INSTALL_RERANK:-0}
+  environment:
+    DATABASE_URL: postgresql+psycopg://devflow:${POSTGRES_PASSWORD:?Set an isolated deployment password}@db:5432/devflow
+    AUTH_MODE: session
+    SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-true}
+    SESSION_TTL_SECONDS: ${SESSION_TTL_SECONDS:-28800}
+    CORS_ORIGINS: ${DEVFLOW_ORIGIN:-http://localhost:3015}
+    OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+    EMBEDDING_MODEL: ${EMBEDDING_MODEL:-qwen3-embedding:4b}
+    CHAT_MODEL: ${CHAT_MODEL:-qwen3:8b}
+    MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-10000000}
+    MIN_SIMILARITY: ${MIN_SIMILARITY:-0.35}
+    RERANK_ENABLED: ${RERANK_ENABLED:-true}
+    RERANK_DIR: /models/mmarco
+    RERANK_PYTHON: /opt/reranker/bin/python
+    RERANK_MODEL: ${RERANK_MODEL:-cross-encoder/mmarco-mMiniLMv2-L12-H384-v1}
+    RERANK_REVISION: ${RERANK_REVISION:-1427fd652930e4ba29e8149678df786c240d8825}
+    RERANK_MAX_CANDIDATES: ${RERANK_MAX_CANDIDATES:-30}
+    RERANK_BATCH_SIZE: ${RERANK_BATCH_SIZE:-8}
+    RERANK_MAX_LENGTH: ${RERANK_MAX_LENGTH:-256}
+    RERANK_THREADS: ${RERANK_THREADS:-4}
+    RERANK_TIMEOUT: ${RERANK_TIMEOUT:-30}
+    RERANK_ALLOW_FALLBACK: ${RERANK_ALLOW_FALLBACK:-true}
+    AGENT_MAX_STEPS: ${AGENT_MAX_STEPS:-20}
+    AGENT_MAX_TOOLS: ${AGENT_MAX_TOOLS:-8}
+    AGENT_MAX_RETRIEVALS: ${AGENT_MAX_RETRIEVALS:-3}
+    AGENT_MAX_CHAT_CALLS: ${AGENT_MAX_CHAT_CALLS:-0}
+    AGENT_TIMEOUT_SECONDS: ${AGENT_TIMEOUT_SECONDS:-30}
+  volumes:
+    - appdata:/opt/devflow/data
+    - ${RERANK_MODEL_DIR:-empty_models}:/models/mmarco:ro
+  security_opt: [no-new-privileges:true]
+services:
+  db:
+    image: pgvector/pgvector:pg17@sha256:7d0a41464797aeb9862dfdc0bbf1526b82cfd324cdd8036df19e3545f4a9ccb8
+    environment:
+      POSTGRES_USER: devflow
+      POSTGRES_DB: devflow
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set an isolated deployment password}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "devflow", "-d", "devflow"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+  initialize:
+    <<: *api
+    command: ["/bin/sh", "-ec", "alembic upgrade head && python -m devflow_rag.deployment checkpointer"]
+    depends_on:
+      db:
+        condition: service_healthy
+  api:
+    <<: *api
+    depends_on:
+      initialize:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+  web:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile.web
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${DEVFLOW_WEB_PORT:-3015}:3000"
+volumes:
+  appdata:
+  pgdata:
+  empty_models:

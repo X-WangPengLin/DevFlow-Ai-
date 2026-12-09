@@ -6,10 +6,16 @@ import json
 import csv
 import hashlib
 import sys
+from datetime import datetime, timezone
+import subprocess
+from collections import Counter
 from pathlib import Path
 from urllib.request import Request, urlopen
 
 from pypdf import PdfReader
+
+from m1_candidate_audit import admitted, export_reviewed
+from devflow_rag.core.config import get_settings
 
 
 API = "http://127.0.0.1:8000"
@@ -63,15 +69,37 @@ def post(path: str, payload: dict) -> object:
         return json.load(response)
 
 
+def check_corpus(base_id: int, embedding_model: str, manifest: list[dict], *,
+                 indexed_only: bool = False) -> list[dict]:
+    with urlopen(f"{API}/api/knowledge-bases/{base_id}/documents", timeout=30) as response:
+        documents = json.load(response)
+    expected = Counter((row["filename"], row["sha256"]) for row in manifest)
+    if indexed_only:
+        # Retrieval ignores non-ready rows. Missing fixed documents still fail the set check.
+        documents = [row for row in documents if row["status"] == "ready"]
+    actual = Counter((row["filename"], row["sha256"]) for row in documents)
+    usable = all(row["status"] == "ready" and row["embedding_model"] == embedding_model
+                 and row["chunk_count"] > 0 for row in documents)
+    if actual != expected or not usable:
+        raise ValueError(f"知识库 {base_id} 与固定语料不一致，或存在未就绪、模型不符的文档")
+    return sorted(documents, key=lambda row: row["filename"])
+
+
 def main(base_id: int, reviewed: bool = False) -> None:
     if reviewed:
-        with REVIEWED.open(encoding="utf-8-sig", newline="") as file:
-            rows = list(csv.DictReader(file))
         try:
-            positives, negatives = validate_reviewed(rows)
+            rows = admitted()
         except (ValueError, KeyError) as exc:
             raise SystemExit(str(exc)) from exc
+        snapshot = export_reviewed().read_bytes()
+        settings = get_settings()
+        manifest_bytes = (ROOT / "datasets/m1-corpus-manifest.json").read_bytes()
+        manifest = json.loads(manifest_bytes)
+        indexed_documents = check_corpus(base_id, settings.embedding_model, manifest)
+        positives = [row for row in rows if row["answerable"] == "true"]
+        negatives = [row for row in rows if row["answerable"] == "false"]
         matched = 0
+        results = []
         for row in positives:
             hits = post(f"/api/knowledge-bases/{base_id}/search", {"question": row["question"]})
             found = any(hit["filename"] == row["filename"] and hit["sha256"] == row["source_sha256"]
@@ -80,12 +108,37 @@ def main(base_id: int, reviewed: bool = False) -> None:
                         and hit["source_start"] < int(row["source_end"])
                         and hit["source_end"] > int(row["source_start"]) for hit in hits)
             matched += found
+            results.append({"id": row["id"], "question": row["question"], "answerable": True,
+                            "evidence_found_top5": found, "source": row["filename"]})
             print(json.dumps({"id": row["id"], "hit_at_5": found}, ensure_ascii=False))
         refused = 0
         for row in negatives:
             response = post(f"/api/knowledge-bases/{base_id}/answer", {"question": row["question"]})
-            refused += not response["answerable"] and not response["citations"]
-        print(json.dumps({"reviewed": len(positives) + len(negatives), "evidence_recall_at_5": matched / len(positives),
+            correct = not response["answerable"] and not response["citations"]
+            refused += correct
+            results.append({"id": row["id"], "question": row["question"], "answerable": False,
+                            "correct_refusal": correct})
+        if check_corpus(base_id, settings.embedding_model, manifest) != indexed_documents:
+            raise ValueError("知识库在评测期间发生变化，请重新执行")
+        if export_reviewed().read_bytes() != snapshot:
+            raise ValueError("审核题集在评测期间发生变化，请重新执行")
+        run = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        destination = ROOT / "data/evaluation-runs" / f"m1-development-{run}"
+        destination.mkdir(parents=True, exist_ok=False)
+        (destination / "results.jsonl").write_text("".join(json.dumps(item, ensure_ascii=False) + "\n" for item in results))
+        revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
+        dataset_hash = hashlib.sha256(snapshot).hexdigest()
+        corpus_hash = hashlib.sha256(manifest_bytes).hexdigest()
+        summary = ["# M1 开发诊断集 Dense 基线", "", f"运行时间（UTC）：{run}；知识库 ID：{base_id}。",
+                   "", "此 50 题曾用于开发调试，不属于独立锁定测试集。", "",
+                   f"题集 SHA-256：`{dataset_hash}`；语料清单 SHA-256：`{corpus_hash}`；Git HEAD：`{revision}`。",
+                   f"Embedding：`{settings.embedding_model}`；生成模型：`{settings.chat_model}`；检索：现有 Dense Top-5。", "",
+                   f"指定证据 Top-5 命中：{matched}/{len(positives)}；负例正确拒答：{refused}/{len(negatives)}。",
+                   "", "| 题号 | 结果 |", "|---|---|"]
+        summary.extend(f"| {item['id']} | {'命中' if item.get('evidence_found_top5') else '未命中' if item['answerable'] else '正确拒答' if item['correct_refusal'] else '未正确拒答'} |" for item in results)
+        (destination / "report.md").write_text("\n".join(summary) + "\n")
+        print(json.dumps({"report": str(destination / "report.md"), "results": str(destination / "results.jsonl"),
+                          "reviewed": len(positives) + len(negatives), "evidence_recall_at_5": matched / len(positives),
                           "correct_refusal_rate": refused / len(negatives), "positive_questions": len(positives),
                           "negative_questions": len(negatives)}, ensure_ascii=False))
         return

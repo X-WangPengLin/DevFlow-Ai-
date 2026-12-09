@@ -1,0 +1,7 @@
+services:
+  api:
+    volumes:
+      - ${DEVFLOW_DATASETS_DIR:?Set the protected datasets directory}:/opt/devflow/datasets:ro
+      - ${DEVFLOW_DOCS_DIR:?Set the protected docs directory}:/opt/devflow/docs:ro
+      - ${DEVFLOW_PINNED_DIR:?Set the pinned source directory}:/opt/devflow/data/samples:ro
+      - ${DEVFLOW_PILOT_ORIGINALS_DIR:?Set the protected pilot originals directory}:/opt/devflow/data/m1-independent-source-candidates:ro

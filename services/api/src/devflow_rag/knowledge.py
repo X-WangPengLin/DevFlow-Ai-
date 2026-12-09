@@ -5,13 +5,14 @@ import re
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from time import monotonic
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 from fastapi import HTTPException
 from pgvector.sqlalchemy import Vector
 from pypdf import PdfReader
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, select
+from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, func, select, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from devflow_rag.core.config import get_settings
@@ -54,14 +55,14 @@ class Chunk(Base):
     embedding: Mapped[list[float]] = mapped_column(Vector(2560))
 
 
-def _ollama(path: str, payload: dict) -> dict:
+def _ollama(path: str, payload: dict, *, timeout: float = 120) -> dict:
     settings = get_settings()
     request = Request(
         f"{settings.ollama_url.rstrip('/')}{path}",
         data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json"},
     )
-    with urlopen(request, timeout=120) as response:
+    with urlopen(request, timeout=timeout) as response:
         return json.load(response)
 
 
@@ -79,8 +80,9 @@ def model_status() -> dict:
             "chat_model": settings.chat_model, "chat_ready": chat_ready}
 
 
-def _embed(texts: list[str]) -> list[list[float]]:
-    response = _ollama("/api/embed", {"model": get_settings().embedding_model, "input": texts})
+def _embed(texts: list[str], *, timeout: float | None = None) -> list[list[float]]:
+    options = {} if timeout is None else {"timeout": timeout}
+    response = _ollama("/api/embed", {"model": get_settings().embedding_model, "input": texts}, **options)
     vectors = response["embeddings"]
     if len(vectors) != len(texts) or any(len(vector) != 2560 for vector in vectors):
         raise ValueError("Embedding dimensions did not match the database schema")
@@ -146,18 +148,25 @@ def _locate_parts(filename: str, data: bytes, parts: list[tuple[str | None, int 
     return offsets
 
 
-def list_bases() -> list[dict]:
+def list_bases(owner_id=None) -> list[dict]:
+    statement = select(KnowledgeBase).order_by(KnowledgeBase.id)
+    if owner_id is not None:
+        statement = statement.where(text("knowledge_bases.id IN (SELECT base_id FROM devflow_base_owners WHERE account_id=:owner)")
+                                    .bindparams(owner=owner_id))
     with SessionLocal() as session:
-        return [{"id": item.id, "name": item.name} for item in session.scalars(select(KnowledgeBase).order_by(KnowledgeBase.id))]
+        return [{"id": item.id, "name": item.name} for item in session.scalars(statement)]
 
 
-def create_base(name: str) -> dict:
+def create_base(name: str, owner_id=None) -> dict:
     if not name.strip():
         raise HTTPException(400, "Knowledge base name cannot be blank")
     with SessionLocal.begin() as session:
         item = KnowledgeBase(name=name.strip())
         session.add(item)
         session.flush()
+        if owner_id is not None:
+            session.execute(text("INSERT INTO devflow_base_owners(base_id,account_id) VALUES(:base,:owner)"),
+                            {"base": item.id, "owner": owner_id})
         return {"id": item.id, "name": item.name}
 
 
@@ -174,17 +183,23 @@ def document_dict(doc: Document) -> dict:
             "chunk_count": len(doc.chunks)}
 
 
-def get_document(doc_id: str) -> Document:
+def get_document(doc_id: str, *, base_id: int | None = None, deadline: float | None = None) -> Document:
     with SessionLocal() as session:
+        if deadline is not None:
+            _statement_timeout(session, deadline)
         doc = session.get(Document, doc_id)
-        if doc is None:
+        if doc is None or (base_id is not None and doc.knowledge_base_id != base_id):
             raise HTTPException(404, "Document not found")
         session.expunge(doc)
         return doc
 
 
-def source_text(doc_id: str, page: int | None) -> dict:
-    doc = get_document(doc_id)
+def source_text(doc_id: str, page: int | None, *, base_id: int | None = None,
+                deadline: float | None = None) -> dict:
+    options = {"deadline": deadline} if deadline is not None else {}
+    doc = get_document(doc_id, base_id=base_id, **options) if base_id is not None or options else get_document(doc_id)
+    if deadline is not None:
+        _remaining(deadline)
     data = Path(doc.stored_path).read_bytes()
     if hashlib.sha256(data).hexdigest() != doc.sha256:
         raise HTTPException(409, "Original file no longer matches its indexed version")
@@ -206,6 +221,20 @@ def ingest(base_id: int, filename: str, data: bytes, source_url: str | None, pro
         raise HTTPException(400, "Only Markdown and PDF files are supported")
     if not data or len(data) > settings.max_upload_bytes:
         raise HTTPException(400, "File is empty or exceeds upload limit")
+    if (len(filename) > 255 or any(char in filename for char in "/\\")
+            or any(ord(char) < 32 or ord(char) == 127 for char in filename)):
+        raise HTTPException(400, "Invalid filename")
+    if filename.lower().endswith(".pdf") and not data.startswith(b"%PDF-"):
+        raise HTTPException(400, "Invalid PDF header")
+    if filename.lower().endswith(".md"):
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise HTTPException(400, "Markdown must be a UTF-8 text file") from exc
+        if b"\0" in data:
+            raise HTTPException(400, "Markdown must be a UTF-8 text file")
+    if source_url and not re.match(r"^https?://[^\s]+$", source_url, re.IGNORECASE):
+        raise HTTPException(400, "Source URL must use HTTP or HTTPS")
     safe_name = Path(filename).name
     checksum = hashlib.sha256(data).hexdigest()
     with SessionLocal() as session:
@@ -264,21 +293,49 @@ def retry_document(identifier: str) -> dict:
         return document_dict(session.get(Document, identifier))
 
 
-def search(base_id: int, query: str, limit: int = 5) -> list[dict]:
-    vector = _embed([query])[0]
+def search_scope(session, base_id: int, query: str, *, product: str | None = None,
+                 product_version: str | None = None) -> list:
+    filters = [Document.knowledge_base_id == base_id, Document.status == "ready",
+               Document.embedding_model == get_settings().embedding_model]
+    if product_version is not None:
+        filters.append(Document.product_version == product_version)
+    if product is not None:
+        return [*filters, Document.product == product]
+    products = session.scalars(select(Document.product).where(
+        Document.knowledge_base_id == base_id, Document.status == "ready",
+        Document.product.is_not(None)).distinct()).all()
+    mentioned = [product for product in products if product and re.search(
+        rf"(?<![A-Za-z0-9]){re.escape(product)}(?![A-Za-z0-9])", query, re.IGNORECASE)]
+    if len(mentioned) == 1:
+        filters.append(Document.product == mentioned[0])
+    return filters
+
+
+def _remaining(deadline: float) -> float:
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise TimeoutError("Knowledge search deadline reached")
+    return remaining
+
+
+def _statement_timeout(session, deadline: float) -> None:
+    session.execute(select(func.set_config("statement_timeout", f"{max(1, int(_remaining(deadline) * 1000))}ms", True)))
+
+
+def search(base_id: int, query: str, limit: int = 5, *, product: str | None = None,
+           product_version: str | None = None, deadline: float | None = None,
+           scope_query: str | None = None) -> list[dict]:
+    vector = (_embed([query]) if deadline is None else _embed([query], timeout=_remaining(deadline)))[0]
     distance = Chunk.embedding.cosine_distance(vector)
     with SessionLocal() as session:
-        products = session.scalars(select(Document.product).where(
-            Document.knowledge_base_id == base_id, Document.status == "ready",
-            Document.product.is_not(None)).distinct()).all()
-        mentioned = [product for product in products if product and re.search(
-            rf"(?<![A-Za-z0-9]){re.escape(product)}(?![A-Za-z0-9])", query, re.IGNORECASE)]
+        if deadline is not None:
+            _statement_timeout(session, deadline)
         statement = (select(Chunk, Document, distance.label("distance"))
             .join(Document, Chunk.document_id == Document.id)
-            .where(Document.knowledge_base_id == base_id, Document.status == "ready",
-                   Document.embedding_model == get_settings().embedding_model))
-        if len(mentioned) == 1:
-            statement = statement.where(Document.product == mentioned[0])
+            .where(*search_scope(session, base_id, scope_query if scope_query is not None else query,
+                                 product=product, product_version=product_version)))
+        if deadline is not None:
+            _statement_timeout(session, deadline)
         rows = session.execute(statement.order_by(distance).limit(limit)).all()
         return [{"chunk_id": chunk.id, "document_id": doc.id, "filename": doc.filename,
                  "source_url": doc.source_url, "sha256": doc.sha256, "product": doc.product, "product_version": doc.product_version,
@@ -302,6 +359,10 @@ def answer(base_id: int, question: str) -> dict:
     response = _ollama("/api/chat", {"model": get_settings().chat_model, "stream": False,
                                      "think": False, "messages": [{"role": "user", "content": prompt}]})
     content = response.get("message", {}).get("content", "").strip()
+    return validate_answer(content, hits)
+
+
+def validate_answer(content: str, hits: list[dict]) -> dict:
     cited = {int(n) for n in re.findall(r"\[(\d+)\]", content)}
     valid = {n for n in cited if 1 <= n <= len(hits)}
     if not content or "证据不足" in content or not valid or valid != cited:
