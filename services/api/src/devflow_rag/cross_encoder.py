@@ -65,7 +65,7 @@ class CrossEncoder:
             except BlockingIOError:
                 continue
 
-    def rerank(self, query: str, candidates: list[dict], top_n: int, *, token_trace: bool = False) -> tuple[list[dict], dict]:
+    def rerank(self, query: str, candidates: list[dict], top_n: int, *, token_trace: bool = False, deadline_at: float | None = None, windows: bool = False) -> tuple[list[dict], dict]:
         settings = get_settings()
         pool = candidates[:settings.rerank_max_candidates]
         info = {"model": settings.rerank_model, "revision": settings.rerank_revision, "candidate_count": len(pool),
@@ -80,6 +80,8 @@ class CrossEncoder:
                 raise RerankError("disabled")
             started = perf_counter()
             deadline = monotonic() + settings.rerank_timeout
+            if deadline_at is not None:
+                deadline = min(deadline, deadline_at)
             if self.process is None or self.process.poll() is not None:
                 self.close()
                 python = Path(settings.rerank_python or ROOT / "data/models/rerank-venv/bin/python")
@@ -101,7 +103,7 @@ class CrossEncoder:
             scoring = perf_counter()
             payload = {"query": query, "texts": [item["excerpt"] for item in pool],
                        "max_length": settings.rerank_max_length, "batch_size": settings.rerank_batch_size,
-                       "token_trace": token_trace}
+                       "token_trace": token_trace, "windows": windows}
             self._write(json.dumps(payload, ensure_ascii=False).encode() + b"\n", deadline)
             answer = self._read(deadline)
             if "error" in answer:
@@ -116,7 +118,7 @@ class CrossEncoder:
             ordered = sorted(scored, key=lambda item: (-item["score"], item["pre_rerank_rank"]))[:top_n]
             return ordered, {**info, **self.metadata, "executed": True, "load_ms": load_ms,
                              "inference_ms": round((perf_counter() - scoring) * 1000, 2),
-                             "truncated": answer["truncated"], "truncated_indices": answer.get("truncated_indices"),
+                             "windowed_passages": answer.get("windowed_passages", []), "truncated": answer["truncated"], "truncated_indices": answer.get("truncated_indices"),
                              **({"token_trace": answer["token_trace"]} if token_trace else {}),
                              "peak_rss": answer["peak_rss"], "rss_unit": answer["rss_unit"]}
         except (OSError, ValueError, KeyError, RerankError) as exc:

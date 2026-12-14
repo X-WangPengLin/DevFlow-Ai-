@@ -233,9 +233,9 @@ def inspect(view: dict, *, refresh: bool = False) -> dict:
                 **view_context(view, rows, previous, attempt["payload"] if attempt else None)}
 
 
-def rewrite_question(question: str, context: dict, mode: str) -> dict:
+def rewrite_question(question: str, context: dict, mode: str, *, deadline=None) -> dict:
     if mode == "none" or context["status"] in {"disabled", "expired"}:
-        return query_rewrite.rewrite(question)
+        return query_rewrite.rewrite(question, **({"deadline": deadline} if deadline is not None else {}))
     summary = context.get("summary") if mode == "summary" else None
     selected = summary["entries"] if summary else []
     # Recent raw turns can resolve explicit names; older subjects need verified summary references.
@@ -252,4 +252,4 @@ def rewrite_question(question: str, context: dict, mode: str) -> dict:
         if not re.search(qualified + "|" + explicit, names) and (name, namespace) not in referenced:
             subjects = []
     return query_rewrite.rewrite(question, tuple(subjects), conversation={
-        "authority": authority, "recent": context["recent"], "summary_refs": selected})
+        "authority": authority, "recent": context["recent"], "summary_refs": selected}, **({"deadline": deadline, "deterministic_subject": True} if deadline is not None else {}))

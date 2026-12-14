@@ -29,6 +29,7 @@ export type Session = {
     historical_reference?: { incident_id: string; version: number } } | null;
   incident_scope?: Scope | null;
   conversation?: Conversation;
+  advanced_profile_id?: string;
   conversation_error?: string;
   incident_statuses?: Record<string, string>;
   budget: { phases_reserved: number; per_phase: { timeout_seconds: number }; remaining: Record<string, number> };
@@ -67,7 +68,7 @@ const outcomes: Record<string, string> = { RECORDED: "已记录", UNRESOLVED: "�
 type Request = <T>(path: string, body?: object) => Promise<T>;
 type Trace = {
   checkpoints: { checkpoint_id: string; phase: number | null; next: string[]; wait_ids: string[] }[];
-  runs: { run_id: string; turn_id: number; trace: { execution_order: number; node_name: string; tool_name?: string }[] }[];
+  runs: { run_id: string; turn_id: number; trace: { execution_order: number; node_name: string; tool_name?: string; tool_result_summary?: { retrieval?: {mode: string; effective_mode: string} } }[] }[];
 };
 
 export function InteractiveDiagnosis({ session, request, onUpdate, reportPhase, onSelect }: {
@@ -139,6 +140,7 @@ export function InteractiveDiagnosis({ session, request, onUpdate, reportPhase, 
 
   return <section className="panel retrieval-lab-form" aria-label="连续排查会话">
     <h2>连续排查</h2>
+    {session.advanced_profile_id && <p>知识检索配置 Advanced RAG</p>}
     <p role="status">{statuses[session.status]}{session.reason && reasons[session.reason] ? ` · ${reasons[session.reason]}` : ""}</p>
     {!!session.reports.at(-1)?.report.observed_signals.length &&
       <p>当前故障 {session.reports.at(-1)?.report.observed_signals.map((item) => item.symptom).join("、")}</p>}
@@ -187,7 +189,7 @@ export function InteractiveDiagnosis({ session, request, onUpdate, reportPhase, 
       <ol>{trace.checkpoints.map((item) => <li key={item.checkpoint_id}>阶段 {item.phase ?? "初始化"}
         {" · "}{item.wait_ids.length ? "人工中断" : item.next.join("、") || "阶段结束"}</li>)}</ol>
       {trace.runs.map((run) => <p key={run.run_id}>第 {run.turn_id} 轮 · {run.trace.map((item) =>
-        item.tool_name ?? item.node_name).join(" → ")}</p>)}
+        item.tool_result_summary?.retrieval ? `Advanced RAG (${item.tool_result_summary.retrieval.effective_mode})` : item.tool_name ?? item.node_name).join(" → ")}</p>)}
     </details>}
     {session.conversation_error && <p role="status">历史摘要暂时不可用，排查可继续。</p>}
     {session.conversation && <section aria-label="会话上下文">

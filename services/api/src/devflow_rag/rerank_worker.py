@@ -52,19 +52,34 @@ def main() -> None:
                                    "passage_first_offset": min((a for a, _ in kept[1][1]), default=None),
                                    "passage_last_offset": max((b for _, b in kept[1][1]), default=None),
                                    "max_length": max_length, "pair_truncated": bool(after.overflowing)})
+            inputs = list(pairs)
+            windows = []
+            if request.get("windows") and traces:
+                for index, trace in enumerate(traces):
+                    end = trace["passage_last_offset"]
+                    if trace["pair_truncated"] and end and end < len(pairs[index][1]):
+                        start = max(0, end - min(64, end // 4))
+                        inputs.append((request["query"], pairs[index][1][start:]))
+                        windows.append({"rank": index + 1, "start": start})
+                        if len(windows) == 6:
+                            break
             tokenizer.enable_padding(pad_id=tokenizer.token_to_id("<pad>"), pad_token="<pad>")
-            batches = []
-            for start in range(0, len(truncated), request["batch_size"]):
-                end = start + request["batch_size"]
-                batch = tokenizer.encode_batch([(request["query"], text) for text in request["texts"][start:end]])
+            scores = []
+            for start in range(0, len(inputs), request["batch_size"]):
+                batch = tokenizer.encode_batch(inputs[start:start + request["batch_size"]])
                 values = {"input_ids": [x.ids for x in batch], "attention_mask": [x.attention_mask for x in batch],
                           "token_type_ids": [x.type_ids for x in batch]}
                 result, *_ = session.run(None, {key: np.asarray(values[key], dtype=np.int64) for key in names})
                 if result.shape != (len(batch), 1) or not np.isfinite(result).all():
                     raise ValueError("invalid model output")
-                batches.extend(result[:, 0].tolist())
+                scores.extend(result[:, 0].tolist())
+            batches = scores[:len(pairs)]
+            for window, tail_score in zip(windows, scores[len(pairs):], strict=True):
+                index = window["rank"] - 1
+                window.update(head_score=batches[index], tail_score=tail_score)
+                batches[index] = max(batches[index], tail_score)
             truncated_indices = [index for index, item in enumerate(truncated, 1) if item.overflowing]
-            send({"scores": batches, "truncated": len(truncated_indices), "truncated_indices": truncated_indices,
+            send({"scores": batches, "truncated": len(truncated_indices), "truncated_indices": truncated_indices, "windowed_passages": windows,
                   **({"token_trace": traces} if traces is not None else {}),
                   "peak_rss": __import__("resource").getrusage(__import__("resource").RUSAGE_SELF).ru_maxrss,
                   "rss_unit": "bytes" if sys.platform == "darwin" else "KiB"})

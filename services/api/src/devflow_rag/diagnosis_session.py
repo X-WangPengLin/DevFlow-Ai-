@@ -11,7 +11,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 from psycopg.types.json import Jsonb
 
-from devflow_rag import agent_harness as harness, diagnosis_agent, diagnosis_checks, incident_memory, conversation_summary
+from devflow_rag import agent_harness as harness, diagnosis_agent, diagnosis_checks, incident_memory, conversation_summary, parent_child_index
 from devflow_rag.core.config import get_settings
 
 
@@ -188,6 +188,8 @@ def current(conn, session: dict) -> dict:
     view["incident_statuses"] = incident_memory.current_statuses(
         conn, session["base_id"], [item["report"] for item in view["reports"]]
     )
+    if session["policy"].get("advanced_profile_id"):
+        view["advanced_profile_id"] = session["policy"]["advanced_profile_id"]
     view["incident_scope"] = session["policy"].get("incident_scope")
     if session["policy"].get("conversation_enabled"):
         view["conversation_enabled"] = True
@@ -214,7 +216,7 @@ def drive(conn, session: dict) -> dict:
 
 
 def create(base_id: int, text: str, case_id: UUID | None, incident_scope: dict | None = None,
-           *, retain_conversation: bool = False) -> dict:
+           *, retain_conversation: bool = False, advanced_profile_id: str | None = None) -> dict:
     if incident_scope:
         incident_memory.verify_redaction(incident_scope.values())
     if retain_conversation:
@@ -227,6 +229,9 @@ def create(base_id: int, text: str, case_id: UUID | None, incident_scope: dict |
         policy["incident_scope"] = incident_scope
     if retain_conversation:
         policy["conversation_enabled"] = True
+    if advanced_profile_id:
+        parent_child_index.require_profile(base_id, advanced_profile_id)
+        policy["advanced_profile_id"] = advanced_profile_id
     expiry = harness.now() + timedelta(seconds=settings.diagnostic_session_expiry_seconds)
     with harness.connect() as conn:
         if not conn.execute("SELECT to_regclass('diagnosis_sessions') IS NOT NULL AS ready").fetchone()["ready"]:

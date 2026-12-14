@@ -11,7 +11,7 @@ from devflow_rag.core.database import check_database
 from devflow_rag.deployment import readiness
 from devflow_rag import access, agent_harness, diagnosis_session, incident_memory, conversation_summary, query_retrieval, query_rewrite
 from devflow_rag.core.database import SessionLocal
-from devflow_rag import parent_child_index, parent_child_retrieval, evidence_packing, packed_answer
+from devflow_rag import parent_child_index, parent_child_retrieval, evidence_packing, packed_answer, advanced_rag
 from devflow_rag import diagnosis, diagnosis_agent, diagnosis_cases, knowledge, review_queue, pilot_review, m1_candidate_audit, retrieval_lab
 
 router = APIRouter()
@@ -351,6 +351,27 @@ def retrieval_facets(base_id: int) -> list[dict]:
     return retrieval_lab.facets(base_id)
 
 
+class AdvancedAnswerQuery(Query):
+    profile_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+    session_id: UUID | None = None
+    rewrite: bool = True
+    rerank: bool = True
+    windows: bool = False
+
+
+@router.post("/api/knowledge-bases/{base_id}/advanced-answer")
+def answer_advanced(base_id: int, body: AdvancedAnswerQuery) -> dict:
+    question = body.question.strip()
+    if len(question) < 2:
+        raise HTTPException(422, "请输入至少两个字符")
+    context = (conversation_summary.inspect(diagnosis_session.get(base_id, body.session_id))
+               if body.session_id else None)
+    if context and context["status"] in {"disabled", "expired"}:
+        raise HTTPException(409, "该会话的历史上下文不可用")
+    return advanced_rag.answer(base_id, body.profile_id, question, rewrite=body.rewrite,
+                               rerank=body.rerank, windows=body.windows, conversation=context)
+
+
 @router.post("/api/knowledge-bases/{base_id}/answer")
 def answer(base_id: int, body: Query) -> dict:
     return knowledge.answer(base_id, body.question)
@@ -409,6 +430,7 @@ class HumanDiagnosisInput(BaseModel):
 
 
 class InteractiveDiagnosisRequest(DiagnosisAgentRequest):
+    advanced_profile_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     retain_conversation: bool = False
     incident_scope: incident_memory.Scope | None = None
 
@@ -428,7 +450,7 @@ def create_diagnosis_session(base_id: int, body: InteractiveDiagnosisRequest) ->
         raise HTTPException(422, "请输入故障现象或脱敏日志")
     return diagnosis_session.create(base_id, body.observation, body.case_id,
                                     body.incident_scope.model_dump() if body.incident_scope else None,
-                                    retain_conversation=body.retain_conversation)
+                                    retain_conversation=body.retain_conversation, advanced_profile_id=body.advanced_profile_id)
 
 
 @router.get("/api/knowledge-bases/{base_id}/diagnosis-sessions/{session_id}")

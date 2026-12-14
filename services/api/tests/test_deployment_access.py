@@ -88,6 +88,8 @@ def test_scope_blocks_indirect_resources_and_disables_legacy_write(secured):
     calls = [
         ("GET", prefix + "/documents", None),
         ("POST", prefix + "/answer", {"question": "测试问答"}),
+        ("POST", prefix + "/advanced-answer", {"question": "测试问答",
+                                               "profile_id": "0" * 64, "session_id": session}),
         ("GET", f"/api/documents/{doc}/file", None),
         ("GET", f"/api/documents/{doc}/text", None),
         ("GET", f"/api/diagnosis-cases/{case}", None),

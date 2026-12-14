@@ -19,6 +19,9 @@ from devflow_rag.agent_reliability import ToolFailure
 from devflow_rag.core.config import get_settings
 
 
+from devflow_rag import advanced_rag, evidence_packing
+
+
 class ToolInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -39,12 +42,12 @@ class EvidenceInput(ToolInput):
     sha256: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
     source_start: int = Field(ge=0)
     source_end: int = Field(gt=0)
-    excerpt: str = Field(min_length=1, max_length=1000)
+    excerpt: str = Field(min_length=1, max_length=8192)
 
 
 class SearchHit(EvidenceInput):
     model_config = ConfigDict(extra="ignore")
-    chunk_id: int
+    chunk_id: int | str
     filename: str
     source_url: str | None
     product: str | None
@@ -55,6 +58,7 @@ class SearchHit(EvidenceInput):
 
 class SearchResponse(BaseModel):
     hits: list[SearchHit]
+    retrieval: dict | None = None
 
 
 class EvidenceResponse(BaseModel):
@@ -90,6 +94,7 @@ class State(TypedDict, total=False):
     deadline: float
     expires_at: float
     budget: Budget
+    advanced_profile_id: str
     steps: int
     tools: int
     retrievals: int
@@ -133,6 +138,23 @@ def invoke_tool(name: str, payload: dict, state: State) -> BaseModel:
         ))
     if name == "search_knowledge":
         request = SearchInput.model_validate(payload)
+        if profile := state.get("advanced_profile_id"):
+            deadline = state.get("operation_deadline") or monotonic() + seconds_left(state)
+            retrieved = advanced_rag.retrieve(state["knowledge_base_id"], profile, request.query,
+                                             deadline=deadline, product=request.product, limit=request.limit)
+            stage = retrieved["stages"][retrieved["selected_stage"]]
+            dense = retrieved["dense_scores"]
+            packed = evidence_packing.pack(request.query, stage["hits"], retrieved["parents"], "packed",
+                                           evidence_packing.Budget(evidence=2900))
+            originals = {hit["chunk_id"]: hit for hit in stage["hits"]}
+            hits = [SearchHit.model_validate({**originals[item["child_ids"][0]], **item,
+                    "heading": " > ".join(originals[item["child_ids"][0]]["section_path"]) or None,
+                    "score": max(dense.get(child_id, -1.0) for child_id in item["child_ids"])})
+                    for item in packed["evidence"]]
+            return SearchResponse(hits=hits, retrieval={"mode": "advanced", "stages": list(retrieved["stages"]),
+                                  "effective_mode": stage["effective_mode"], "rerank_executed": stage.get("model", {}).get("executed", False),
+                                  "packed_estimate": packed["budget"]["evidence_estimate"],
+                                  "embedding_calls": retrieved["embedding_calls"]})
         hits = knowledge.search(state["knowledge_base_id"], request.query, request.limit,
                                 product=request.product, deadline=state.get("operation_deadline", monotonic() + seconds_left(state)))
         # Older indexed chunks can lack source offsets. They cannot be verified.
@@ -223,7 +245,7 @@ def perform_tool(name: str, payload: dict, state: State) -> tuple[BaseModel | No
 
 def tool_summary(result: BaseModel | None) -> dict:
     if isinstance(result, SearchResponse):
-        return {"hits": len(result.hits)}
+        return {"hits": len(result.hits), **({"retrieval": result.retrieval} if result.retrieval else {})}
     if isinstance(result, ObservationResponse):
         return {"observations": len(result.observations)}
     return {"verified": True} if result is not None else {}

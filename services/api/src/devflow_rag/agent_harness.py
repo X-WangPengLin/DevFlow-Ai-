@@ -337,7 +337,9 @@ class Execution:
                               (self.run_id, call_id))
             error = previous["error_type"]
             self.apply_outcome(state, name, error, previous["error_category"])
+            retrieval = (previous["result"] or {}).get("retrieval") if name == "search_knowledge" else None
             agent.event(state, node, "tool", now(), perf_counter(), tool_name=name, status="error" if error else "ok",
+                        **({"tool_result_summary": {"retrieval": retrieval}} if retrieval else {}),
                         execution="reused", logical_tool_call_id=call_id, error_type=error,
                         error_category=previous["error_category"], retry_decision="reuse_committed")
             return previous["result"]
@@ -412,6 +414,8 @@ class Execution:
                             remaining_budget=agent.remaining(state))
                 if actual_tokens is not None:
                     meta["model_token_usage"] = actual_tokens
+                if name == "search_knowledge" and not error and (retrieval := (result or {}).get("retrieval")):
+                    meta["tool_result_summary"] = {"retrieval": retrieval}
                 self.conn.execute("""
                     UPDATE tool_attempts SET completed_at=clock_timestamp(), metadata=%s
                     WHERE run_id=%s AND call_id=%s AND number=%s
@@ -557,6 +561,8 @@ def execute_attempt(conn, row, one_step: bool) -> dict:
                 initial["followup_check"] = seed["check"]
             if row["budget"].get("incident_scope"):
                 initial["incident_scope"] = row["budget"]["incident_scope"]
+            if row["budget"].get("advanced_profile_id"):
+                initial["advanced_profile_id"] = row["budget"]["advanced_profile_id"]
             initial["expires_at"] = row["expires_at"].timestamp()
         else:
             initial = None

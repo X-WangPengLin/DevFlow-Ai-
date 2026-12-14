@@ -75,7 +75,8 @@ def from_report(report: dict) -> list[Subject]:
             if len(f"{kind} {name} namespace {namespace}") <= 160]
 
 
-def rewrite(question: str, subjects: tuple[Subject, ...] = (), *, conversation: dict | None = None) -> dict:
+def rewrite(question: str, subjects: tuple[Subject, ...] = (), *, conversation: dict | None = None, deadline: float | None = None,
+            deterministic_subject: bool = False) -> dict:
     settings = get_settings()
     started = perf_counter()
     result = {"original_query": question, "rewritten_query": None, "rewrite_applied": False,
@@ -93,6 +94,13 @@ def rewrite(question: str, subjects: tuple[Subject, ...] = (), *, conversation: 
     referential = bool(REFERENCE.search(question))
     if referential and (len(subjects) != 1 or EXPLICIT_SCOPE.search(question)):
         return finish("unresolved_reference", "ambiguous")
+    if referential and deterministic_subject:
+        suffix = f"\nSearch subject: {subjects[0].label}"
+        if len(question + suffix) > MAX_QUERY_LENGTH:
+            return finish("budget_exhausted", "not_run")
+        result.update(rewritten_query=question + suffix, rewrite_applied=True, strategy="verified_subject",
+                      resolved_reference_ids=[subjects[0].reference_id])
+        return finish(None, "valid")
     aliases = [term for pattern, term in ALIASES if re.search(pattern, question, re.I)]
     system = ("You reformulate search queries for technical documentation. Output only the schema. "
               "If aliases match an understandable question, return expand and copy relevant aliases exactly into terms. "
@@ -119,6 +127,7 @@ def rewrite(question: str, subjects: tuple[Subject, ...] = (), *, conversation: 
     if not SLOT.acquire(blocking=False):
         return finish("model_busy", "not_run")
     try:
+        timeout = min(settings.query_rewrite_timeout, knowledge._remaining(deadline)) if deadline is not None else settings.query_rewrite_timeout
         result["calls"] = 1
         response = knowledge._ollama("/api/chat", {
             "model": result["model"], "stream": False, "think": False,
@@ -126,7 +135,7 @@ def rewrite(question: str, subjects: tuple[Subject, ...] = (), *, conversation: 
             "options": {"temperature": 0, "seed": 42, "num_ctx": settings.conversation_context_tokens if conversation else settings.query_rewrite_context_tokens,
                         "num_predict": settings.query_rewrite_output_tokens},
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": data}],
-        }, timeout=settings.query_rewrite_timeout)
+        }, timeout=timeout)
     except (OSError, URLError) as exc:
         reason = "timeout" if classify(exc, "query_rewrite").category == Category.TIMEOUT else "model_unavailable"
         return finish(reason, "fallback")

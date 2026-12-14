@@ -1,4 +1,4 @@
-# V1.0 实际系统架构
+# 实际系统架构
 
 ```mermaid
 flowchart LR
@@ -13,6 +13,17 @@ flowchart LR
     API --> QA["默认 Dense + 引文约束"]
     QA --> PG
     QA --> Ollama["Ollama 生成"]
+    API --> Adv["可选 Advanced RAG"]
+    Adv --> Rewrite["查询改写 / 权威会话上下文"]
+    Rewrite --> Child["Child Dense + BM25 → RRF → ONNX"]
+    Child --> Pack["Parent 回溯 / Evidence Packing"]
+    Pack --> Structured["Qwen3 结构化生成"]
+    Structured --> Ground["逐结论核验 / 安全拒答"]
+    Child --> PG
+    Graph --> Child
+    Session --> Summary["可选持久摘要 / 预算"]
+    Summary --> Rewrite
+    Summary --> PG
     API --> Diag["规则识别与现场反证 + 官方文档证据"]
     Diag --> PG
     API --> Session["连续排查图 · 适应性核查 · 人工中断"]

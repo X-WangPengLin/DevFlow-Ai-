@@ -15,3 +15,7 @@
 | 9 | `infra/docker-compose.app.yml`、`services/api/src/devflow_rag/deployment.py`、`.github/workflows/engineering.yml` | 跟随启动依赖、迁移、就绪和锁定构建 | 运维交付、体系验证、数据持久化 |
 
 表中未再次写出目录前缀的后端模块均位于 `services/api/src/devflow_rag/`。对应可复查指标和负结果见 [最终结果](42-final-technical-results.md)。
+
+## V1.1 核心路径
+
+在知识库选择 Advanced RAG 后，从 AdvancedAnswerQuery 到统一服务，跟踪改写、融合、证据包和逐结论核验。连续排查使用同一个检索入口，状态仍由 A-01/A-02 归约。每一个简历技术点的函数、调用关系和测试见 [简历源码映射](61-v11-resume-source-code-mapping.md)。

@@ -10,7 +10,9 @@
 
 ## V1.1 Advanced RAG
 
-V11-01 已记录 V1.0 源码与实验基线。V11-02 的可选查询改写已在检索实验室完成真实开发集消融，保持默认关闭。V11-03 已在隔离环境验证父子索引、多个尺寸及父块回溯，保留 Flat 默认策略。V11-04 已完成可选证据组装和预算验证。V11-05 已接入可选历史摘要和上下文预算。下一项为 V11-06 完整 Advanced RAG 集成、结构化生成和逐结论证据核验。 [V11-05 验收](58-v11-conversation-summary-validation-report.md)技术真实实现和可复核验证为验收条件，原题量及分数要求仅作历史参考。 [V11-04 验收](56-v11-evidence-packing-validation-report.md)见 [父子索引验收](54-v11-parent-child-validation-report.md)。正式独立质量评测继续遵守双审与冻结门禁。见 [专项验收](52-v11-query-rewrite-validation-report.md) 和 [V1.1 升级顺序](49-v11-advanced-rag-upgrade-plan.md)。
+V11-06 的可选业务入口完成后冻结核心功能。V11-07 与 V11-08 合并为精简综合验证及 V1.1 发布准备。 [V11-06 验收](60-v11-integrated-advanced-rag-validation-report.md)
+
+V11-01 记录了 V1.0 源码与实验基线。V11-02 在检索实验室完成可选查询改写开发集消融。V11-03 在隔离环境核验父子索引、尺寸与父块回溯。V11-04 核验证据组装和预算，V11-05 接入可选历史摘要。技术真实性与可复核结果作为验收条件，正式独立质量评测仍需双审与冻结。 [V1.1 升级顺序](49-v11-advanced-rag-upgrade-plan.md) · [父子索引验收](54-v11-parent-child-validation-report.md) · [历史摘要验收](58-v11-conversation-summary-validation-report.md)
 
 ## M2 检索实验室
 

@@ -136,6 +136,8 @@ export default function DiagnosisPage() {
   const [observation, setObservation] = useState("");
   const [preview, setPreview] = useState<Report | null>(null);
   const [agentMode, setAgentMode] = useState(false);
+  const [advancedProfiles, setAdvancedProfiles] = useState<{id: string; name: string; config: {documents: string[]}}[]>([]);
+  const [advancedProfile, setAdvancedProfile] = useState("");
   const [retainConversation, setRetainConversation] = useState(false);
   const [interactiveMode, setInteractiveMode] = useState(false);
   const [useIncidents, setUseIncidents] = useState(false);
@@ -264,6 +266,16 @@ export default function DiagnosisPage() {
     }
   }
 
+  useEffect(() => {
+    if (!interactiveMode || !baseId) return;
+    let cancelled = false;
+    setAdvancedProfile(""); setAdvancedProfiles([]);
+    request<typeof advancedProfiles>(`/api/knowledge-bases/${baseId}/parent-child-profiles`)
+      .then(rows => { if (!cancelled) setAdvancedProfiles(rows.filter(row => !row.config.documents.length)); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [interactiveMode, baseId]);
+
   async function run(save: boolean) {
     setBusy(true);
     setError("");
@@ -271,7 +283,7 @@ export default function DiagnosisPage() {
       if (interactiveMode && !save) {
         clearAgent();
         const created = await request<Session>(sessionPath(baseId), { observation, case_id: activeCase?.id ?? null,
-          retain_conversation: retainConversation, ...(useIncidents ? { incident_scope: incidentScope } : {}) });
+          retain_conversation: retainConversation, advanced_profile_id: advancedProfile || null, ...(useIncidents ? { incident_scope: incidentScope } : {}) });
         setSession(created);
         setSessionReportPhase(null);
         rememberSession(created);
@@ -344,6 +356,9 @@ export default function DiagnosisPage() {
         <label><input type="checkbox" style={{ width: "auto" }} checked={retainConversation}
           onChange={(event) => setRetainConversation(event.target.checked)} disabled={busy} />
           保存脱敏原始消息并启用历史摘要</label>
+        <label>诊断知识检索<select value={advancedProfile} disabled={busy} onChange={event => setAdvancedProfile(event.target.value)}>
+          <option value="">默认 Dense</option>{advancedProfiles.map(row => <option key={row.id} value={row.id}>Advanced RAG · {row.name}</option>)}
+        </select></label>
         {useIncidents && <fieldset disabled={busy}><legend>本次故障适用范围</legend>
           <ScopeFields scope={incidentScope} update={setIncidentScope} /></fieldset>}
       </> : agentMode ? <>

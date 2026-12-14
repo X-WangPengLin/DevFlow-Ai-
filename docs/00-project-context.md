@@ -4,6 +4,8 @@
 
 ## 当前进度
 
+2026-12-14，V11-06 已将 Advanced RAG 接到知识问答和连续诊断实验。Qwen3 结构化生成和逐结论核验进入实际回答链。下一阶段合并 V11-07/V11-08，完成综合验收与发布准备。 [验收](60-v11-integrated-advanced-rag-validation-report.md)
+
 2026-12-14，V11-05 增加可选原文保存、滚动摘要、会话改写及统一上下文预算。摘要与权威观察和长期案例隔离，隔离 PostgreSQL 和真实 Qwen3 已验证。见 [V11-05 验收](58-v11-conversation-summary-validation-report.md)。
 
 2026-12-09，V11-04 在隔离实验室接入 Child-only、Parent Expansion、Evidence Packing 与真实 Qwen3 引用问答。固定 18 道受控开发题的 Child 排名后，三种模式均达到 12/18 全跨度覆盖；当前未观察到覆盖提升。V1.1 改按技术真实实现和工程验证验收，不以先前题量或简历分数为硬性门槛。下一项为 V11-05 历史对话摘要。见 [V11-04 验收](56-v11-evidence-packing-validation-report.md)。

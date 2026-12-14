@@ -50,6 +50,8 @@ docker compose --env-file .env.delivery -f infra/docker-compose.app.yml exec api
 
 LangGraph 连续排查可选择保存脱敏原始消息，启用历史摘要和预算内会话改写。摘要通过可回溯引用保留早期信息，权威观察仍由诊断状态维护。 [设计](docs/57-v11-conversation-summary-design.md) · [验收](docs/58-v11-conversation-summary-validation-report.md)
 
+在知识库页面可明确选择 Advanced RAG，连续排查可独立选择同一父子索引检索。Qwen3 结构化结论必须通过原文与逐结论核验才会显示答案。既有默认策略保留。 [V11.1 架构](docs/59-v11-integrated-advanced-rag-design.md) · [源码与简历对应](docs/61-v11-resume-source-code-mapping.md)
+
 ## 实验摘要
 
 - 48 道开发正例中，Dense Top-5 命中 42 道，两路 Cross-Encoder 各命中 44 道。精排带来额外延迟，且各自让两道原 Dense 命中题掉出 Top-5。

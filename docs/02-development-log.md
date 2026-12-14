@@ -1,5 +1,9 @@
 # 开发日志
 
+## 2026-12-14 · V11-06 Advanced RAG 与逐结论核验
+
+- 复用子块混合检索、真实精排、父块回溯、证据组装和授权摘要。主问答新增可选可信生成，诊断工具仅取据。保留实际对照、历史失败和浏览器证据。 [验收](60-v11-integrated-advanced-rag-validation-report.md)
+
 ## 2026-12-14 · V11-05 历史摘要
 
 - 接通连续排查的可选脱敏原文、Qwen3 引用式摘要、跨重启复用与统一预算。保留指代失败和摘要引入额外 Token 的对照。见 [验收](58-v11-conversation-summary-validation-report.md)。

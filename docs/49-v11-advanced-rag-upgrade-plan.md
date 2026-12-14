@@ -72,3 +72,5 @@ DB 约束与写入验证共同保证同库、同文档、同版本、同页及�
 V11-04 已在实验入口验证三种证据组装方式、完整上下文预算及真实 Qwen3 问答，见 [验收](56-v11-evidence-packing-validation-report.md)。下一项为 V11-05 持久化历史摘要与上下文管理。
 
 2026-12-14 进度更新。V11-05 新增持久化会话摘要、权威观察保护和统一模型预算，见 [设计](57-v11-conversation-summary-design.md) 与 [实测](58-v11-conversation-summary-validation-report.md)。V11-06 优先保留 PC-06 反向结论与本轮摘要改写失败作为回归。
+
+V11-06 更新。可选完整问答、可信生成及连续诊断混合检索已经接入。V11-07 和 V11-08 合并为综合验收与发布准备。 [验收](60-v11-integrated-advanced-rag-validation-report.md)
