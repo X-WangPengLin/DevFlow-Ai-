@@ -1,5 +1,9 @@
 # 开发日志
 
+## 2026-12-14 · V11-05 历史摘要
+
+- 接通连续排查的可选脱敏原文、Qwen3 引用式摘要、跨重启复用与统一预算。保留指代失败和摘要引入额外 Token 的对照。见 [验收](58-v11-conversation-summary-validation-report.md)。
+
 ## 2026-12-09 · V11-04 Evidence Packing
 
 - 新增可选证据组装问答，记录区间合并、预算丢弃、实际 Token 和引用原文。固定 Child 排名对照三种证据模式，保留未提升及拒答结果。见 [V11-04 验收](56-v11-evidence-packing-validation-report.md)。

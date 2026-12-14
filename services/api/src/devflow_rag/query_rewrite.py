@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from devflow_rag import knowledge
 from devflow_rag.agent_reliability import Category, classify
 from devflow_rag.core.config import get_settings
+from devflow_rag.context_budget import ContextLimit, encode
 
 Strategy = Literal["original", "rewrite", "union"]
 PROMPT_VERSION = "additive-v1"
@@ -74,7 +75,7 @@ def from_report(report: dict) -> list[Subject]:
             if len(f"{kind} {name} namespace {namespace}") <= 160]
 
 
-def rewrite(question: str, subjects: tuple[Subject, ...] = ()) -> dict:
+def rewrite(question: str, subjects: tuple[Subject, ...] = (), *, conversation: dict | None = None) -> dict:
     settings = get_settings()
     started = perf_counter()
     result = {"original_query": question, "rewritten_query": None, "rewrite_applied": False,
@@ -101,9 +102,18 @@ def rewrite(question: str, subjects: tuple[Subject, ...] = ()) -> dict:
     data = json.dumps({"question": question, "aliases": aliases,
                        "subjects": [subject.model_dump() for subject in subjects[:1]] if referential else []},
                       ensure_ascii=False)
+    if conversation:
+        plan = ContextLimit(settings.conversation_context_tokens, settings.query_rewrite_output_tokens).assemble(
+            system, {**json.loads(data), "authority": conversation["authority"]},
+            {"recent": list(reversed(conversation["recent"])), "summary_refs": conversation["summary_refs"]},
+            Proposal.model_json_schema())
+        result["conversation_budget"] = {key: value for key, value in plan.items() if key != "data"}
+        if not plan["feasible"]:
+            return finish("budget_exhausted", "not_run")
+        data = encode(plan["data"])
     # UTF-8 bytes as a conservative prompt estimate, with separate chat/schema overhead reserve.
     result["input_tokens_estimate"] = len((system + data).encode()) + 384
-    if (result["input_tokens_estimate"] > settings.query_rewrite_context_tokens - settings.query_rewrite_output_tokens
+    if (result["input_tokens_estimate"] > (settings.conversation_context_tokens if conversation else settings.query_rewrite_context_tokens) - settings.query_rewrite_output_tokens
             or len(question) >= MAX_QUERY_LENGTH):
         return finish("budget_exhausted", "not_run")
     if not SLOT.acquire(blocking=False):
@@ -113,7 +123,7 @@ def rewrite(question: str, subjects: tuple[Subject, ...] = ()) -> dict:
         response = knowledge._ollama("/api/chat", {
             "model": result["model"], "stream": False, "think": False,
             "format": Proposal.model_json_schema(),
-            "options": {"temperature": 0, "seed": 42, "num_ctx": settings.query_rewrite_context_tokens,
+            "options": {"temperature": 0, "seed": 42, "num_ctx": settings.conversation_context_tokens if conversation else settings.query_rewrite_context_tokens,
                         "num_predict": settings.query_rewrite_output_tokens},
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": data}],
         }, timeout=settings.query_rewrite_timeout)
@@ -136,7 +146,7 @@ def rewrite(question: str, subjects: tuple[Subject, ...] = ()) -> dict:
         result["model_load_ms"] = round(load / 1_000_000, 2)
     if (response.get("done_reason") == "length"
             or (result["output_tokens"] or 0) > settings.query_rewrite_output_tokens
-            or (result["input_tokens"] or 0) + settings.query_rewrite_output_tokens > settings.query_rewrite_context_tokens):
+            or (result["input_tokens"] or 0) + settings.query_rewrite_output_tokens > (settings.conversation_context_tokens if conversation else settings.query_rewrite_context_tokens)):
         return finish("budget_exhausted", "fallback")
     message = response.get("message")
     content = message.get("content") if isinstance(message, dict) else None

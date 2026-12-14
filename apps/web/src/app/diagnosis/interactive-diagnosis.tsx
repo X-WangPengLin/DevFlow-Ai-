@@ -4,6 +4,18 @@ import { useRef, useState } from "react";
 import type { Report, Subject } from "./page";
 import type { Scope } from "./incident-memory";
 
+type Conversation = {
+  status: string; reason: string; trigger_threshold: number; before_estimate: number; after_estimate: number;
+  budget: { context: number; output_reserve: number };
+  recent: { phase: number; kind: string; text: string }[];
+  history: { phase: number; kind: string; text: string }[];
+  summary: { version: number; covered_start: number; covered_phase: number;
+    entries: { id: string; phase: number; kind: string; predicate?: string; status?: string }[];
+    usage: { input_tokens: number | null; output_tokens: number | null; elapsed_ms: number } } | null;
+};
+type ContextRewrite = { rewritten_query: string | null; fallback_reason: string | null; calls: number;
+  input_tokens: number | null; output_tokens: number | null };
+
 export type Session = {
   diagnosis_session_id: string;
   knowledge_base_id: number;
@@ -16,6 +28,8 @@ export type Session = {
     priority_reason: string; evidence_numbers: number[];
     historical_reference?: { incident_id: string; version: number } } | null;
   incident_scope?: Scope | null;
+  conversation?: Conversation;
+  conversation_error?: string;
   incident_statuses?: Record<string, string>;
   budget: { phases_reserved: number; per_phase: { timeout_seconds: number }; remaining: Record<string, number> };
   reports: { phase: number; turn_id: number; run_id: string; report: Report }[];
@@ -64,6 +78,8 @@ export function InteractiveDiagnosis({ session, request, onUpdate, reportPhase, 
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [rewriteQuestion, setRewriteQuestion] = useState("");
+  const [rewriteResult, setRewriteResult] = useState<ContextRewrite | null>(null);
   const [trace, setTrace] = useState<Trace | null>(null);
   const pending = useRef<{ signature: string; id: string } | null>(null);
   const path = sessionPath(session.knowledge_base_id, session.diagnosis_session_id);
@@ -106,6 +122,18 @@ export function InteractiveDiagnosis({ session, request, onUpdate, reportPhase, 
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (cause) {
       setError((cause as Error).message);
+    }
+  }
+
+  async function rewriteFromHistory() {
+    setBusy(true);
+    setError("");
+    try {
+      setRewriteResult(await request<ContextRewrite>(path + "/context-rewrite", { question: rewriteQuestion.trim() }));
+    } catch (cause) {
+      setError((cause as Error).message);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -161,6 +189,32 @@ export function InteractiveDiagnosis({ session, request, onUpdate, reportPhase, 
       {trace.runs.map((run) => <p key={run.run_id}>第 {run.turn_id} 轮 · {run.trace.map((item) =>
         item.tool_name ?? item.node_name).join(" → ")}</p>)}
     </details>}
+    {session.conversation_error && <p role="status">历史摘要暂时不可用，排查可继续。</p>}
+    {session.conversation && <section aria-label="会话上下文">
+      <h3>历史摘要</h3>
+      <p>状态 {session.conversation.status} · 原因 {session.conversation.reason}</p>
+      {session.conversation.summary && <details open>
+        <summary>摘要版本 {session.conversation.summary.version} · 覆盖第 {session.conversation.summary.covered_start}–{session.conversation.summary.covered_phase} 阶段</summary>
+        <p>真实摘要调用 · 输入 {session.conversation.summary.usage.input_tokens ?? "—"} / 输出 {session.conversation.summary.usage.output_tokens ?? "—"} Token
+          · {session.conversation.summary.usage.elapsed_ms} ms</p>
+        <ul>{session.conversation.summary.entries.map(item => <li key={item.id}>阶段 {item.phase} · {item.kind}
+          {item.predicate ? ` · ${item.predicate}` : ""}</li>)}</ul>
+      </details>}
+      <p>估算上下文 {session.conversation.before_estimate} → {session.conversation.after_estimate} Token
+        · 窗口 {session.conversation.budget.context} · 输出预留 {session.conversation.budget.output_reserve}
+        · 触发阈值 {session.conversation.trigger_threshold}</p>
+      <details><summary>最近保留消息（{session.conversation.recent.length}）</summary>
+        {session.conversation.recent.map(item => <p key={item.phase} style={{ whiteSpace: "pre-wrap" }}>{item.text}</p>)}
+      </details>
+      <details><summary>展开原始历史</summary>
+        {session.conversation.history.map(item => <p key={item.phase} style={{ whiteSpace: "pre-wrap" }}>阶段 {item.phase} · {item.kind} · {item.text}</p>)}
+      </details>
+      <label>用会话上下文改写查询<input value={rewriteQuestion} onChange={event => setRewriteQuestion(event.target.value)}
+        maxLength={2000} disabled={busy} /></label>
+      <button type="button" disabled={busy || rewriteQuestion.trim().length < 2} onClick={() => void rewriteFromHistory()}>试验会话改写</button>
+      {rewriteResult && <p>{rewriteResult.rewritten_query ?? rewriteResult.fallback_reason} · 模型调用 {rewriteResult.calls} 次
+        · 输入 {rewriteResult.input_tokens ?? "—"} / 输出 {rewriteResult.output_tokens ?? "—"} Token</p>}
+    </section>}
     {!!session.decisions.length && <details><summary>核查记录</summary>
       <ol>{session.decisions.map((item) => <li key={item.phase}>阶段 {item.phase} · {outcomes[item.status] ?? item.status}</li>)}</ol>
     </details>}

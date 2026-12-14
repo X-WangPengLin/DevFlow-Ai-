@@ -70,3 +70,5 @@ DB 约束与写入验证共同保证同库、同文档、同版本、同页及�
 2026-12-09 进度更新。V11-02 和 V11-03 已接入实验室。V11-02 的指代覆盖、保守回退频率和延迟留待 V11-06 综合优化。V11-03 实际预设和验证细节见 [父子索引设计](53-v11-parent-child-chunking-design.md) 与 [父子索引验收](54-v11-parent-child-validation-report.md)。下一项候选为 V11-04。
 
 V11-04 已在实验入口验证三种证据组装方式、完整上下文预算及真实 Qwen3 问答，见 [验收](56-v11-evidence-packing-validation-report.md)。下一项为 V11-05 持久化历史摘要与上下文管理。
+
+2026-12-14 进度更新。V11-05 新增持久化会话摘要、权威观察保护和统一模型预算，见 [设计](57-v11-conversation-summary-design.md) 与 [实测](58-v11-conversation-summary-validation-report.md)。V11-06 优先保留 PC-06 反向结论与本轮摘要改写失败作为回归。

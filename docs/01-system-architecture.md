@@ -12,6 +12,8 @@ Alembic → PostgreSQL（vector 扩展、知识库/文档/片段表、片段原�
 
 ## 代码边界
 
+- V11-05 扩展 Session Memory。授权消息和来源绑定的滚动摘要通过独立表持久存储，模型仅选择可信引用。上下文预算用于摘要、会话改写与可选证据问答。见 [设计](57-v11-conversation-summary-design.md)。
+
 - V11-04 在可选父子问答实验中按原件和版本合并证据区间，先放高排名 Child，再扩展 Parent。系统提示、问题、原文证据及预留输出受统一上下文预算约束。真实 Qwen3 只接收最终证据包，旧问答和默认实验沿用原路径。见 [证据组装设计](55-v11-evidence-packing-design.md)。
 
 - V11-03 在独立 profile 持久化父块、子块及子块向量。在实验室按 profile 读取授权范围内的 Child Dense/BM25/RRF 和模型精排，用原件 SHA、文档版本与字符跨度核验并回溯 Parent。主问答、诊断和默认实验仍使用 Flat。见 [父子索引设计](53-v11-parent-child-chunking-design.md)。

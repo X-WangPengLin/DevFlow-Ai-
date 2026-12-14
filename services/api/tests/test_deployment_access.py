@@ -129,3 +129,17 @@ def test_readiness_reports_missing_model(secured, monkeypatch):
         result = client.get("/health/ready")
         assert result.status_code == 503 and result.json()["ollama_models_present"] is False
         assert result.json()["database"] is True
+
+
+def test_conversation_history_requires_library_owner(secured):
+    name, _, client = register()
+    _, _, other = register()
+    base = client.post("/api/knowledge-bases", headers=ORIGIN, json={"name": name}).json()["id"]
+    path = f"/api/knowledge-bases/{base}/diagnosis-sessions"
+    created = client.post(path, headers=ORIGIN, json={"observation": "Pod demo/web-a FailedScheduling",
+                                                     "retain_conversation": True})
+    assert created.status_code == 201
+    uri = f"{path}/{created.json()['diagnosis_session_id']}"
+    assert client.get(uri).json()["conversation"]["status"] == "pending"
+    assert other.get(uri).status_code == 404
+    assert other.post(uri + "/context-rewrite", headers=ORIGIN, json={"question": "它怎么样？"}).status_code == 404

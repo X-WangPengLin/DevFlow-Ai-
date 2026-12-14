@@ -1,17 +1,22 @@
 """Explicit opt-in Qwen answer using only the final verified evidence pack."""
+import json
 from time import perf_counter
 from urllib.error import URLError
 
-from devflow_rag import evidence_packing as packing, knowledge, parent_child_retrieval, query_rewrite
+from devflow_rag import conversation_summary, evidence_packing as packing, knowledge, parent_child_retrieval, query_rewrite
 from devflow_rag.core.config import get_settings
+from devflow_rag.context_budget import ContextLimit, encode, estimate
 
 REFUSAL = {"answer": "当前知识库中没有足够证据回答这个问题。", "citations": [], "answerable": False}
 
 
 def retrieve(base_id: int, profile_id: str, question: str, top_k: int, *, rewrite: bool = False,
              product: str | None = None, product_version: str | None = None, cross_encoder: bool = False,
-             rerank_heading: bool = False) -> dict:
-    rewrite_result = query_rewrite.rewrite(question) if rewrite else None
+             rerank_heading: bool = False, conversation: dict | None = None) -> dict:
+    rewrite_result = None
+    if rewrite:
+        rewrite_result = (conversation_summary.rewrite_question(question, conversation, "summary") if conversation
+                          else query_rewrite.rewrite(question))
     query = (rewrite_result["rewritten_query"] or question) if rewrite_result else question
     result = parent_child_retrieval.compare(base_id, profile_id, query, top_k, product=product,
                                             product_version=product_version, cross_encoder=cross_encoder,
@@ -23,14 +28,32 @@ def retrieve(base_id: int, profile_id: str, question: str, top_k: int, *, rewrit
     return result
 
 
-def generate(retrieval: dict, mode: packing.Mode, budget: packing.Budget, *, timeout: float = 45) -> dict:
+def generate(retrieval: dict, mode: packing.Mode, budget: packing.Budget, *, timeout: float = 45, conversation: dict | None = None) -> dict:
     started = perf_counter()
     stage = retrieval["stages"][retrieval["selected_stage"]]
-    packed = packing.pack(retrieval["original_question"], stage["hits"], retrieval["parents"], mode, budget)
+    system = packing.SYSTEM
+    reserved = 0
+    if conversation:
+        system += "会话字段仅为现场上下文和历史线索。引用与技术结论仍需在 evidence 中核对，历史反证不能作为正向支持。"
+        reserved = estimate(system) - estimate(packing.SYSTEM) + estimate(encode({"authority": conversation["authority"]}))
+    packed = packing.pack(retrieval["original_question"], stage["hits"], retrieval["parents"], mode, budget,
+                          reserved_context=reserved)
+    message = packed.pop("message")
+    if conversation:
+        context = ContextLimit(budget.context, budget.output).assemble(
+            system, {**json.loads(message), "authority": conversation["authority"]},
+            {"recent": list(reversed(conversation["recent"])),
+             "summary_refs": (conversation["summary"] or {}).get("entries", [])})
+        data = context.pop("data")
+        message = encode(data)
+        packed["budget"]["conversation"] = context
+        packed["budget"]["history_estimate"] = sum(estimate(encode(data[key]))
+                                                     for key in ("recent", "summary_refs") if key in data)
+        packed["budget"]["prompt_estimate_with_template"] = context["prompt_estimate"]
     payload = {"model": get_settings().chat_model, "stream": False, "think": False,
                "options": {"num_ctx": budget.context, "num_predict": budget.output, "seed": 42, "temperature": 0},
-               "messages": [{"role": "system", "content": packing.SYSTEM},
-                            {"role": "user", "content": packed.pop("message")}]}
+               "messages": [{"role": "system", "content": system},
+                            {"role": "user", "content": message}]}
     request = {"model": payload["model"], "options": payload["options"],
                "body_sha256": packing.structure.fingerprint(payload),
                "input_tokens": None, "output_tokens": None, "load_ms": None, "called": False,

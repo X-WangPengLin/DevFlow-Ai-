@@ -11,7 +11,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 from psycopg.types.json import Jsonb
 
-from devflow_rag import agent_harness as harness, diagnosis_agent, diagnosis_checks, incident_memory
+from devflow_rag import agent_harness as harness, diagnosis_agent, diagnosis_checks, incident_memory, conversation_summary
 from devflow_rag.core.config import get_settings
 
 
@@ -189,6 +189,8 @@ def current(conn, session: dict) -> dict:
         conn, session["base_id"], [item["report"] for item in view["reports"]]
     )
     view["incident_scope"] = session["policy"].get("incident_scope")
+    if session["policy"].get("conversation_enabled"):
+        view["conversation_enabled"] = True
     return view
 
 
@@ -211,19 +213,26 @@ def drive(conn, session: dict) -> dict:
     return current(conn, session)
 
 
-def create(base_id: int, text: str, case_id: UUID | None, incident_scope: dict | None = None) -> dict:
+def create(base_id: int, text: str, case_id: UUID | None, incident_scope: dict | None = None,
+           *, retain_conversation: bool = False) -> dict:
     if incident_scope:
         incident_memory.verify_redaction(incident_scope.values())
+    if retain_conversation:
+        incident_memory.verify_redaction([text])
     settings = get_settings()
     start_turn, history = diagnosis_agent.case_context(base_id, case_id)
     session_id = uuid4()
     policy = {**diagnosis_agent.execution_budget(), "policy": harness.reliability_policy()}
     if incident_scope:
         policy["incident_scope"] = incident_scope
+    if retain_conversation:
+        policy["conversation_enabled"] = True
     expiry = harness.now() + timedelta(seconds=settings.diagnostic_session_expiry_seconds)
     with harness.connect() as conn:
         if not conn.execute("SELECT to_regclass('diagnosis_sessions') IS NOT NULL AS ready").fetchone()["ready"]:
             raise HTTPException(503, "交互式诊断需要 0007 迁移")
+        if retain_conversation:
+            conversation_summary.require_storage(conn)
         if not harness.lock(conn, session_id):
             raise HTTPException(409, "诊断会话暂不可创建")
         with conn.transaction():
@@ -236,6 +245,8 @@ def create(base_id: int, text: str, case_id: UUID | None, incident_scope: dict |
                 INSERT INTO human_turns(session_id,phase,fingerprint,input_kind,input_text)
                 VALUES (%s,1,%s,'initial',%s)
             """, (session_id, signature("initial", text), text))
+            if retain_conversation:
+                conversation_summary.record(conn, session_id, 1, text)
         return current(conn, session)
 
 
@@ -273,10 +284,16 @@ def submit(base_id: int, session_id: UUID, check_id: UUID, request_id: UUID, kin
                 diagnosis_checks.validate_subject(text, check["subject"])
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
-        conn.execute("""
-            INSERT INTO human_turns (session_id,phase,check_id,request_id,fingerprint,input_kind,input_text,target)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
-        """, (session_id, view["phase"] + 1, check_id, request_id, digest, kind, text, Jsonb(check)))
+        if text and session["policy"].get("conversation_enabled"):
+            incident_memory.verify_redaction([text])
+        phase = view["phase"] + 1
+        with conn.transaction():
+            conn.execute("""
+                INSERT INTO human_turns (session_id,phase,check_id,request_id,fingerprint,input_kind,input_text,target)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+            """, (session_id, phase, check_id, request_id, digest, kind, text, Jsonb(check)))
+            if session["policy"].get("conversation_enabled"):
+                conversation_summary.record(conn, session_id, phase, text)
         return drive(conn, session)
 
 

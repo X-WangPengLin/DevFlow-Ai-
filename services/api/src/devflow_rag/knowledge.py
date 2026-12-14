@@ -66,6 +66,11 @@ def _ollama(path: str, payload: dict, *, timeout: float = 120) -> dict:
         return json.load(response)
 
 
+def ollama_models() -> dict[str, str]:
+    with urlopen(get_settings().ollama_url.rstrip("/") + "/api/tags", timeout=5) as response:
+        return {item["name"]: item["digest"] for item in json.load(response)["models"]}
+
+
 def model_status() -> dict:
     settings = get_settings()
     try:

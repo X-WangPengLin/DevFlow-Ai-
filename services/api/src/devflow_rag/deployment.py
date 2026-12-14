@@ -12,7 +12,7 @@ from devflow_rag import access, agent_harness, knowledge
 from devflow_rag.core.config import get_settings
 from devflow_rag.core.database import SessionLocal
 
-HEAD = "0010_parent_child"
+HEAD = "0011_conversation_summary"
 ROOT = Path(__file__).resolve().parents[4]
 
 

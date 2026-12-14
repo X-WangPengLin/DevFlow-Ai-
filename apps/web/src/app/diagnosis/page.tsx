@@ -136,6 +136,7 @@ export default function DiagnosisPage() {
   const [observation, setObservation] = useState("");
   const [preview, setPreview] = useState<Report | null>(null);
   const [agentMode, setAgentMode] = useState(false);
+  const [retainConversation, setRetainConversation] = useState(false);
   const [interactiveMode, setInteractiveMode] = useState(false);
   const [useIncidents, setUseIncidents] = useState(false);
   const [incidentScope, setIncidentScope] = useState<Scope>(defaultIncidentScope);
@@ -270,7 +271,7 @@ export default function DiagnosisPage() {
       if (interactiveMode && !save) {
         clearAgent();
         const created = await request<Session>(sessionPath(baseId), { observation, case_id: activeCase?.id ?? null,
-          ...(useIncidents ? { incident_scope: incidentScope } : {}) });
+          retain_conversation: retainConversation, ...(useIncidents ? { incident_scope: incidentScope } : {}) });
         setSession(created);
         setSessionReportPhase(null);
         rememberSession(created);
@@ -340,6 +341,9 @@ export default function DiagnosisPage() {
         <p className="hint">提交脱敏现象后，系统会根据当前证据邀请你补充核查结果。</p>
         <label><input type="checkbox" style={{ width: "auto" }} checked={useIncidents}
           onChange={(event) => setUseIncidents(event.target.checked)} disabled={busy} /> 查找历史已确认案例</label>
+        <label><input type="checkbox" style={{ width: "auto" }} checked={retainConversation}
+          onChange={(event) => setRetainConversation(event.target.checked)} disabled={busy} />
+          保存脱敏原始消息并启用历史摘要</label>
         {useIncidents && <fieldset disabled={busy}><legend>本次故障适用范围</legend>
           <ScopeFields scope={incidentScope} update={setIncidentScope} /></fieldset>}
       </> : agentMode ? <>

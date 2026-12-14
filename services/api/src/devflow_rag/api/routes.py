@@ -5,10 +5,11 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy.exc import SQLAlchemyError
+from psycopg import Error as PostgresError
 
 from devflow_rag.core.database import check_database
 from devflow_rag.deployment import readiness
-from devflow_rag import access, agent_harness, diagnosis_session, incident_memory, query_retrieval, query_rewrite
+from devflow_rag import access, agent_harness, diagnosis_session, incident_memory, conversation_summary, query_retrieval, query_rewrite
 from devflow_rag.core.database import SessionLocal
 from devflow_rag import parent_child_index, parent_child_retrieval, evidence_packing, packed_answer
 from devflow_rag import diagnosis, diagnosis_agent, diagnosis_cases, knowledge, review_queue, pilot_review, m1_candidate_audit, retrieval_lab
@@ -67,6 +68,7 @@ class ParentChildComparisonQuery(CompareQuery):
 
 
 class PackedAnswerQuery(ParentChildComparisonQuery):
+    session_id: UUID | None = None
     mode: evidence_packing.Mode = "packed"
     evidence_tokens: int = Field(default=6200, ge=128, le=7500)
     rewrite: bool = False
@@ -328,11 +330,18 @@ def answer_with_pack(base_id: int, body: PackedAnswerQuery) -> dict:
     question = body.question.strip()
     if len(question) < 2:
         raise HTTPException(422, "请输入至少两个字符")
+    context = None
+    if body.session_id:
+        context = conversation_summary.inspect(diagnosis_session.get(base_id, body.session_id))
+        if context["status"] in {"disabled", "expired"}:
+            raise HTTPException(409, "该会话的历史上下文不可用")
     retrieval = packed_answer.retrieve(base_id, body.profile_id, question, body.top_k,
                                        rewrite=body.rewrite, product=(body.product or "").strip() or None,
                                        product_version=(body.product_version or "").strip() or None,
-                                       cross_encoder=body.cross_encoder, rerank_heading=body.rerank_heading)
-    result = packed_answer.generate(retrieval, body.mode, evidence_packing.Budget(evidence=body.evidence_tokens))
+                                       cross_encoder=body.cross_encoder, rerank_heading=body.rerank_heading,
+                                       conversation=context)
+    result = packed_answer.generate(retrieval, body.mode, evidence_packing.Budget(evidence=body.evidence_tokens),
+                                    conversation=context)
     return {**result, "retrieval": retrieval,
             "total_elapsed_ms": round(retrieval["total_elapsed_ms"] + result["elapsed_ms"], 2)}
 
@@ -400,7 +409,17 @@ class HumanDiagnosisInput(BaseModel):
 
 
 class InteractiveDiagnosisRequest(DiagnosisAgentRequest):
+    retain_conversation: bool = False
     incident_scope: incident_memory.Scope | None = None
+
+
+def with_conversation(view: dict, *, refresh: bool = False) -> dict:
+    if view.get("conversation_enabled"):
+        try:
+            view["conversation"] = conversation_summary.inspect(view, refresh=refresh)
+        except PostgresError:
+            view["conversation_error"] = "summary_storage_unavailable"
+    return view
 
 
 @router.post("/api/knowledge-bases/{base_id}/diagnosis-sessions", status_code=201)
@@ -408,17 +427,18 @@ def create_diagnosis_session(base_id: int, body: InteractiveDiagnosisRequest) ->
     if len(body.observation.strip()) < 2:
         raise HTTPException(422, "请输入故障现象或脱敏日志")
     return diagnosis_session.create(base_id, body.observation, body.case_id,
-                                    body.incident_scope.model_dump() if body.incident_scope else None)
+                                    body.incident_scope.model_dump() if body.incident_scope else None,
+                                    retain_conversation=body.retain_conversation)
 
 
 @router.get("/api/knowledge-bases/{base_id}/diagnosis-sessions/{session_id}")
 def read_diagnosis_session(base_id: int, session_id: UUID) -> dict:
-    return diagnosis_session.get(base_id, session_id)
+    return with_conversation(diagnosis_session.get(base_id, session_id))
 
 
 @router.post("/api/knowledge-bases/{base_id}/diagnosis-sessions/{session_id}/resume")
 def recover_diagnosis_session(base_id: int, session_id: UUID) -> dict:
-    return diagnosis_session.continue_pending(base_id, session_id)
+    return with_conversation(diagnosis_session.continue_pending(base_id, session_id), refresh=True)
 
 
 @router.post("/api/knowledge-bases/{base_id}/diagnosis-sessions/{session_id}/checks/{check_id}")
@@ -430,17 +450,31 @@ def submit_diagnosis_observation(base_id: int, session_id: UUID, check_id: UUID,
         text = None
     elif not text or not text.strip():
         raise HTTPException(422, "请输入实际观察或脱敏输出")
-    return diagnosis_session.submit(base_id, session_id, check_id, body.request_id, body.kind, text)
+    return with_conversation(diagnosis_session.submit(base_id, session_id, check_id, body.request_id, body.kind, text), refresh=True)
 
 
 @router.post("/api/knowledge-bases/{base_id}/diagnosis-sessions/{session_id}/close/{action}")
 def close_diagnosis_session(base_id: int, session_id: UUID, action: Literal["finish", "cancel"]) -> dict:
-    return diagnosis_session.close(base_id, session_id, action)
+    return with_conversation(diagnosis_session.close(base_id, session_id, action))
 
 
 @router.get("/api/knowledge-bases/{base_id}/diagnosis-sessions/{session_id}/trace")
 def diagnosis_session_trace(base_id: int, session_id: UUID) -> dict:
-    return diagnosis_session.trace(base_id, session_id)
+    trace = diagnosis_session.trace(base_id, session_id)
+    if trace.get("conversation_enabled"):
+        context = conversation_summary.inspect(diagnosis_session.get(base_id, session_id))
+        trace["conversation"] = {key: value for key, value in context.items() if key not in {"recent", "history"}}
+    return trace
+
+
+class ConversationQuestion(Query):
+    mode: Literal["none", "recent", "summary"] = "summary"
+
+
+@router.post("/api/knowledge-bases/{base_id}/diagnosis-sessions/{session_id}/context-rewrite")
+def rewrite_with_conversation(base_id: int, session_id: UUID, body: ConversationQuestion) -> dict:
+    context = conversation_summary.inspect(diagnosis_session.get(base_id, session_id))
+    return conversation_summary.rewrite_question(body.question.strip(), context, body.mode)
 
 
 @router.get("/api/knowledge-bases/{base_id}/incidents")
